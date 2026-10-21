@@ -2862,12 +2862,14 @@ config SND_SOC_MT6359_ACCDET
 	  Select N if you don't have jack on board.
 
 config SND_SOC_MT6660
-	tristate "Mediatek MT6660 Speaker Amplifier"
+	tristate "Mediatek MT6660 / Richtek RT5510 Speaker Amplifier"
 	depends on I2C
 	help
 	  MediaTek MT6660 is a smart power amplifier which contain
 	  speaker protection, multi-band DRC, equalizer functions.
-	  Select N if you don't have MT6660 on board.
+	  The Richtek RT5510 is the same chip and is handled by this
+	  driver as well.
+	  Select N if you don't have MT6660 or RT5510 on board.
 	  Select M to build this as module.
 
 config SND_SOC_NAU8315

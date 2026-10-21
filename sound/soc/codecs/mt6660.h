@@ -9,6 +9,14 @@
 #include <linux/mutex.h>
 #include <linux/regmap.h>
 
+struct reg_table;
+
+struct mt6660_variant {
+	const struct reg_table *settings;
+	size_t num_settings;
+	bool pwm_phase_shift;
+};
+
 #pragma pack(push, 1)
 struct mt6660_platform_data {
 	u8 init_setting_num;
@@ -24,6 +32,7 @@ struct mt6660_chip {
 	struct mt6660_platform_data plat_data;
 	struct mutex io_lock;
 	struct regmap *regmap;
+	const struct mt6660_variant *variant;
 	u16 chip_rev;
 };
 #pragma pack(pop)

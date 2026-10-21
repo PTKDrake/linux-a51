@@ -6,6 +6,7 @@
 #include <linux/kernel.h>
 #include <linux/err.h>
 #include <linux/i2c.h>
+#include <linux/of.h>
 #include <linux/pm_runtime.h>
 #include <linux/delay.h>
 #include <sound/soc.h>
@@ -94,6 +95,9 @@ static int mt6660_codec_classd_event(struct snd_soc_dapm_widget *w,
 {
 	struct snd_soc_component *component =
 		snd_soc_dapm_to_component(w->dapm);
+	struct mt6660_chip *chip = snd_soc_component_get_drvdata(component);
+	bool phase_shift = chip->variant->pwm_phase_shift &&
+			   chip->chip_rev >= 0xe2;
 	int ret;
 
 	switch (event) {
@@ -137,10 +141,24 @@ static int mt6660_codec_classd_event(struct snd_soc_dapm_widget *w,
 				"pop-noise improvement 1 fail\n");
 			return ret;
 		}
+		/* RT5510 E2 and later: PWM phase shift 0 ns while off */
+		if (phase_shift) {
+			ret = snd_soc_component_update_bits(component,
+				MT6660_REG_RESV23, 0xffff, 0x07f8);
+			if (ret < 0)
+				return ret;
+		}
 		break;
 	case SND_SOC_DAPM_POST_PMD:
 		dev_dbg(component->dev,
 			"%s: after classd turn off\n", __func__);
+		/* RT5510 E2 and later: back to 20 ns PWM phase shift */
+		if (phase_shift) {
+			ret = snd_soc_component_update_bits(component,
+				MT6660_REG_RESV23, 0xffff, 0x17f8);
+			if (ret < 0)
+				return ret;
+		}
 		/* pop-noise improvement 2 */
 		ret = snd_soc_component_update_bits(component,
 			MT6660_REG_RESV10, 0x10, 0x00);
@@ -256,9 +274,57 @@ static const struct reg_table mt6660_setting_table[] = {
 	{ 0x68, 0x1f, 0x07 },
 };
 
+/*
+ * Richtek RT5510 is the Richtek-branded MT6660: same register map, same
+ * chip ID. The only difference in the vendor init sequence
+ * (sound/soc/codecs/rt5510.c, e4_reg_inits[], in Samsung's SM-T570 kernel)
+ * is that the word length bits are set in TDM_CFG3 (0x15, two bytes)
+ * instead of 0x16.
+ */
+static const struct reg_table rt5510_setting_table[] = {
+	{ 0x20, 0x80, 0x00 },
+	{ 0x30, 0x01, 0x00 },
+	{ 0x50, 0x1c, 0x04 },
+	{ 0xB1, 0x0c, 0x00 },
+	{ 0xD3, 0x03, 0x03 },
+	{ 0xE0, 0x01, 0x00 },
+	{ 0x98, 0x44, 0x04 },
+	{ 0xB9, 0xff, 0x82 },
+	{ 0xB7, 0x7777, 0x7273 },
+	{ 0xB6, 0x07, 0x03 },
+	{ 0x6B, 0xe0, 0x20 },
+	{ 0x07, 0xff, 0x70 },
+	{ 0xBB, 0xff, 0x20 },
+	{ 0x69, 0xff, 0x40 },
+	{ 0xBD, 0xffff, 0x17f8 },
+	{ 0x70, 0xff, 0x15 },
+	{ 0x7C, 0xff, 0x00 },
+	{ 0x46, 0xff, 0x1d },
+	{ 0x1A, 0xffffffff, 0x7fdb7ffe },
+	{ 0x1B, 0xffffffff, 0x7fdb7ffe },
+	{ 0x51, 0xff, 0x58 },
+	{ 0xA2, 0xff, 0xce },
+	{ 0x33, 0xffff, 0x7fff },
+	{ 0x4C, 0xffff, 0x0116 },
+	{ MT6660_REG_TDM_CFG3, 0x1c00, 0x0800 },
+	{ 0x68, 0x1f, 0x07 },
+};
+
+static const struct mt6660_variant mt6660_variant = {
+	.settings = mt6660_setting_table,
+	.num_settings = ARRAY_SIZE(mt6660_setting_table),
+};
+
+static const struct mt6660_variant rt5510_variant = {
+	.settings = rt5510_setting_table,
+	.num_settings = ARRAY_SIZE(rt5510_setting_table),
+	.pwm_phase_shift = true,
+};
+
 static int mt6660_component_setting(struct snd_soc_component *component)
 {
 	struct mt6660_chip *chip = snd_soc_component_get_drvdata(component);
+	const struct reg_table *table = chip->variant->settings;
 	int ret = 0;
 	size_t i = 0;
 
@@ -268,14 +334,12 @@ static int mt6660_component_setting(struct snd_soc_component *component)
 		return ret;
 	}
 
-	for (i = 0; i < ARRAY_SIZE(mt6660_setting_table); i++) {
+	for (i = 0; i < chip->variant->num_settings; i++) {
 		ret = snd_soc_component_update_bits(component,
-				mt6660_setting_table[i].addr,
-				mt6660_setting_table[i].mask,
-				mt6660_setting_table[i].val);
+				table[i].addr, table[i].mask, table[i].val);
 		if (ret < 0) {
 			dev_err(component->dev, "%s update 0x%02x failed\n",
-				__func__, mt6660_setting_table[i].addr);
+				__func__, table[i].addr);
 			return ret;
 		}
 	}
@@ -467,6 +531,9 @@ static int mt6660_i2c_probe(struct i2c_client *client)
 		return -ENOMEM;
 	chip->i2c = client;
 	chip->dev = &client->dev;
+	chip->variant = i2c_get_match_data(client);
+	if (!chip->variant)
+		chip->variant = &mt6660_variant;
 	mutex_init(&chip->io_lock);
 	i2c_set_clientdata(client, chip);
 
@@ -551,13 +618,15 @@ static const struct dev_pm_ops mt6660_dev_pm_ops = {
 };
 
 static const struct of_device_id __maybe_unused mt6660_of_id[] = {
-	{ .compatible = "mediatek,mt6660",},
+	{ .compatible = "mediatek,mt6660", .data = &mt6660_variant },
+	{ .compatible = "richtek,rt5510", .data = &rt5510_variant },
 	{},
 };
 MODULE_DEVICE_TABLE(of, mt6660_of_id);
 
 static const struct i2c_device_id mt6660_i2c_id[] = {
-	{ .name = "mt6660" },
+	{ .name = "mt6660", .driver_data = (kernel_ulong_t)&mt6660_variant },
+	{ .name = "rt5510", .driver_data = (kernel_ulong_t)&rt5510_variant },
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, mt6660_i2c_id);
