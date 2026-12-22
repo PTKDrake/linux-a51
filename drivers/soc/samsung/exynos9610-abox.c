@@ -85,6 +85,7 @@
 #define ABOX_IPC_MSG_SIZE		0x2fc
 #define IPC_SYSTEM			1
 #define IPC_PCMPLAYBACK			2
+#define IPC_PCMCAPTURE			3
 #define ABOX_BT_SCO_ENABLE		0xd0
 #define ABOX_IPC_TIMEOUT_US		10000
 
@@ -100,6 +101,8 @@
  * of them plays at a time.
  */
 #define ABOX_PCM_RDMA			2
+/* Capture path: UAIF0 (the codec) -> NSRC0 -> SIFM0 -> WDMA1. */
+#define ABOX_PCM_WDMA			1
 #define ABOX_UAIF_CODEC			0
 #define ABOX_UAIF_SPEAKER		2
 /* ASoC replaces a DAI id of 0 by the index, so keep it one above the UAIF. */
@@ -114,25 +117,34 @@
 #define PCM_PLTDAI_POINTER		18
 #define PCM_SET_BUFFER			20
 #define PCM_PLTDAI_ACK			22
+#define WDMA1_BUF_FULL			9
 #define RDMA2_BUF_EMPTY			13
 
 /* ABOX SFR */
 #define ABOX_ROUTE_CTRL0		0x0040
 #define ABOX_ROUTE_UAIF_SPK(id)		(GENMASK(3, 0) << ((id) * 4))
 #define ABOX_ROUTE_SIFS0(id)		(1 << ((id) * 4))
+#define ABOX_ROUTE_CTRL1		0x0044
+#define ABOX_ROUTE_NSRC0		GENMASK(3, 0)
+#define ABOX_ROUTE_NSRC_UAIF(id)	(8 + (id))
 #define ABOX_SPUS_CTRL0			0x0200
 #define ABOX_SPUS_CTRL1			0x0204
 #define ABOX_SPUS_MIXP_FORMAT		GENMASK(4, 0)
+#define ABOX_SPUM_CTRL0			0x0300
+#define ABOX_SPUM_NSRC0_ASRC		BIT(4)
+#define ABOX_SPUM_NSRC0_SIFMS		BIT(7)
 #define ABOX_UAIF_CTRL0(id)		(0x0500 + (id) * 0x10)
 #define ABOX_UAIF_CTRL1(id)		(0x0504 + (id) * 0x10)
 #define ABOX_RDMA_CTRL0(id)		(0x1000 + (id) * 0x100)
 #define ABOX_RDMA_STATUS(id)		(0x1030 + (id) * 0x100)
+#define ABOX_WDMA_STATUS(id)		(0x2030 + (id) * 0x100)
+/* The same fields in both: buffer offset and count from there, 16-byte units. */
 #define ABOX_RDMA_PROGRESS		BIT(31)
-/* Where the DMA reads: buffer offset and count from there, 16-byte units. */
 #define ABOX_RDMA_RBUF_OFFSET		GENMASK(27, 16)
 #define ABOX_RDMA_RBUF_CNT		GENMASK(12, 0)
 
 #define ABOX_UAIF_MODE_MASTER		BIT(2)
+#define ABOX_UAIF_MIC_ENABLE		BIT(1)
 #define ABOX_UAIF_SPK_ENABLE		BIT(0)
 
 /* RDMA_STATUS has 12 bits for the offset: a longer buffer's position wraps. */
@@ -140,6 +152,7 @@
 
 #define ABOX_IOVA_DRAM			0x80000000
 #define ABOX_IOVA_RDMA_BUFFER(id)	(0x91000000 + SZ_1M * (id))
+#define ABOX_IOVA_WDMA_BUFFER(id)	(0x92000000 + SZ_1M * (id))
 #define ABOX_IOVA_PRIVATE		0xe0000000
 #define ABOX_IOVA_SFR			0x10000000
 #define ABOX_PRIVATE_SIZE		SZ_8M
@@ -209,6 +222,21 @@ struct exynos9610_abox_ipc {
 static_assert(sizeof(struct exynos9610_abox_ipc) == ABOX_IPC_MSG_SIZE);
 static_assert(sizeof(struct scsc_bt_audio_abox) == 0x4100);
 
+struct exynos9610_abox;
+
+/* One direction of the PCM, indexed by SNDRV_PCM_STREAM_*. */
+struct abox_stream {
+	struct exynos9610_abox *abox;
+	struct snd_pcm_substream *substream;
+	u64 hw_ptr;
+	u32 last_period;
+	unsigned int poll_ms;
+	bool running;
+	bool ack_enabled;
+	struct delayed_work period_work;
+	size_t map_size;
+};
+
 struct exynos9610_abox {
 	struct device *dev;
 	void __iomem *sfr;
@@ -226,14 +254,7 @@ struct exynos9610_abox {
 	bool booted;
 	struct mutex ipc_lock;
 	spinlock_t pcm_lock;
-	struct snd_pcm_substream *pcm_substream;
-	u64 pcm_hw_ptr;
-	u32 pcm_last_period;
-	unsigned int pcm_poll_ms;
-	bool pcm_running;
-	bool pcm_ack_enabled;
-	struct delayed_work pcm_period_work;
-	size_t pcm_map_size;
+	struct abox_stream pcm[SNDRV_PCM_STREAM_LAST + 1];
 	struct iommu_domain *iommu_domain;
 	struct page **priv_pages;
 	size_t priv_nr_pages;
@@ -528,13 +549,15 @@ static const struct kernel_param_ops abox_bt_sco_param_ops = {
 };
 module_param_cb(bt_sco, &abox_bt_sco_param_ops, NULL, 0644);
 MODULE_PARM_DESC(bt_sco, "Enable ABOX BT SCO: <dir 0=spk 1=mic> <0|1>");
-static int abox_pcm_send(struct exynos9610_abox *abox, u32 msgtype,
+static int abox_pcm_send(struct exynos9610_abox *abox, int dir, u32 msgtype,
 			 u32 param1, u32 param2, u32 param3, u32 bundle)
 {
+	bool playback = dir == SNDRV_PCM_STREAM_PLAYBACK;
+	u32 channel = playback ? ABOX_PCM_RDMA : ABOX_PCM_WDMA;
 	struct exynos9610_abox_ipc msg = { };
 
-	msg.ipcid = IPC_PCMPLAYBACK;
-	msg.task_id = ABOX_PCM_RDMA;
+	msg.ipcid = playback ? IPC_PCMPLAYBACK : IPC_PCMCAPTURE;
+	msg.task_id = channel;
 
 	/*
 	 * A PCM task message is struct IPC_PCMTASK_MSG: msgtype, channel_id,
@@ -543,15 +566,15 @@ static int abox_pcm_send(struct exynos9610_abox *abox, u32 msgtype,
 	 * are shifted down one word.
 	 */
 	msg.system.msgtype = msgtype;
-	msg.system.param1 = ABOX_PCM_RDMA;	/* channel_id = RDMA2 */
+	msg.system.param1 = channel;
 	msg.system.param2 = param1;
 	msg.system.param3 = param2;
 	memcpy(msg.system.bundle, &param3, sizeof(param3));
 
 	if (abox_verbose)
 		dev_info(abox->dev,
-			 "PCM IPC type=%u ch=%u p=%#x,%#x,%#x\n",
-			 msgtype, ABOX_PCM_RDMA, param1, param2, param3);
+			 "PCM IPC %u type=%u ch=%u p=%#x,%#x,%#x\n",
+			 msg.ipcid, msgtype, channel, param1, param2, param3);
 	return abox_send_ipc(abox, &msg);
 }
 
@@ -566,7 +589,8 @@ static int abox_config_send(struct exynos9610_abox *abox, u32 msgtype,
 	return abox_send_ipc(abox, &msg);
 }
 
-static void abox_audio_power_on(struct exynos9610_abox *abox, unsigned int uaif)
+static void abox_audio_power_on(struct exynos9610_abox *abox, unsigned int uaif,
+				int dir)
 {
 	u32 val;
 
@@ -582,6 +606,17 @@ static void abox_audio_power_on(struct exynos9610_abox *abox, unsigned int uaif)
 	abox_gate(abox->cmu, AUD_GATE_BCLK_UAIF(uaif));
 	writel(readl(abox->cmu + AUD_QCH_S_BCLK(uaif)) | BIT(0),
 	       abox->cmu + AUD_QCH_S_BCLK(uaif));
+
+	if (dir == SNDRV_PCM_STREAM_CAPTURE) {
+		/* Straight through, no ASRC. */
+		val = readl(abox->sfr + ABOX_ROUTE_CTRL1) & ~ABOX_ROUTE_NSRC0;
+		writel(val | FIELD_PREP(ABOX_ROUTE_NSRC0, ABOX_ROUTE_NSRC_UAIF(uaif)),
+		       abox->sfr + ABOX_ROUTE_CTRL1);
+		val = readl(abox->sfr + ABOX_SPUM_CTRL0);
+		writel(val & ~(ABOX_SPUM_NSRC0_ASRC | ABOX_SPUM_NSRC0_SIFMS),
+		       abox->sfr + ABOX_SPUM_CTRL0);
+		return;
+	}
 
 	/*
 	 * RDMA2 -> SPUS chain 2 (OUT2=SIFS0, IN2=RDMA) -> SIFS0 -> UAIF, no
@@ -625,122 +660,141 @@ static unsigned int abox_substream_uaif(struct snd_pcm_substream *substream)
 	return abox_dai_uaif(snd_soc_rtd_to_cpu(snd_soc_substream_to_rtd(substream), 0));
 }
 
+static u32 abox_uaif_enable(struct snd_pcm_substream *substream)
+{
+	return substream->stream == SNDRV_PCM_STREAM_PLAYBACK ?
+		ABOX_UAIF_SPK_ENABLE : ABOX_UAIF_MIC_ENABLE;
+}
+
 static int abox_pcm_open(struct snd_soc_component *component,
 			 struct snd_pcm_substream *substream)
 {
 	struct exynos9610_abox *abox = snd_soc_component_get_drvdata(component);
+	struct abox_stream *st = &abox->pcm[substream->stream];
 	unsigned int uaif = abox_substream_uaif(substream);
 	unsigned long flags;
 	int ret;
 
-	if (substream->stream != SNDRV_PCM_STREAM_PLAYBACK)
-		return -ENOTSUPP;
 	if (!abox->booted)
 		return -ENODEV;
 
 	spin_lock_irqsave(&abox->pcm_lock, flags);
-	if (abox->pcm_substream) {
+	if (st->substream) {
 		spin_unlock_irqrestore(&abox->pcm_lock, flags);
 		return -EBUSY;
 	}
-	abox->pcm_substream = substream;
+	st->substream = substream;
 	spin_unlock_irqrestore(&abox->pcm_lock, flags);
 
 	snd_soc_set_runtime_hwparams(substream, &abox_pcm_hardware);
-	WRITE_ONCE(abox->pcm_running, false);
-	WRITE_ONCE(abox->pcm_ack_enabled, false);
-	abox_audio_power_on(abox, uaif);
+	WRITE_ONCE(st->running, false);
+	WRITE_ONCE(st->ack_enabled, false);
+	abox_audio_power_on(abox, uaif, substream->stream);
 
 	ret = abox_config_send(abox, ABOX_SET_MODE, ABOX_MODE_NORMAL);
 	if (ret)
 		goto err;
-	ret = abox_config_send(abox, ABOX_SET_TYPE,
-			       uaif == ABOX_UAIF_SPEAKER ? ABOX_TYPE_SPEAKER :
-							   ABOX_TYPE_HEADSET);
-	if (ret)
-		goto err;
-	ret = abox_pcm_send(abox, PCM_PLTDAI_OPEN, 0, 0, 0, 0);
+	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
+		ret = abox_config_send(abox, ABOX_SET_TYPE,
+				       uaif == ABOX_UAIF_SPEAKER ?
+				       ABOX_TYPE_SPEAKER : ABOX_TYPE_HEADSET);
+		if (ret)
+			goto err;
+	}
+	ret = abox_pcm_send(abox, substream->stream, PCM_PLTDAI_OPEN, 0, 0, 0, 0);
 	if (ret)
 		goto err;
 
 	/* The firmware may have reset the route registers while opening. */
-	abox_audio_power_on(abox, uaif);
+	abox_audio_power_on(abox, uaif, substream->stream);
 	return 0;
 
 err:
 	spin_lock_irqsave(&abox->pcm_lock, flags);
-	abox->pcm_substream = NULL;
+	st->substream = NULL;
 	spin_unlock_irqrestore(&abox->pcm_lock, flags);
 	return ret;
 }
 
-static void abox_pcm_unmap(struct exynos9610_abox *abox)
+static u32 abox_pcm_iova(int dir)
 {
-	if (!abox->pcm_map_size)
+	return dir == SNDRV_PCM_STREAM_PLAYBACK ?
+		ABOX_IOVA_RDMA_BUFFER(ABOX_PCM_RDMA) :
+		ABOX_IOVA_WDMA_BUFFER(ABOX_PCM_WDMA);
+}
+
+static void abox_pcm_unmap(struct abox_stream *st, int dir)
+{
+	struct exynos9610_abox *abox = st->abox;
+
+	if (!st->map_size)
 		return;
 
 	if (abox->iommu_domain)
-		iommu_unmap(abox->iommu_domain, ABOX_IOVA_RDMA_BUFFER(ABOX_PCM_RDMA),
-			    abox->pcm_map_size);
-	abox->pcm_map_size = 0;
+		iommu_unmap(abox->iommu_domain, abox_pcm_iova(dir),
+			    st->map_size);
+	st->map_size = 0;
 }
 
 /* Take the play position from the DMA; it keeps the last one when stopped. */
-static u64 abox_pcm_update_position(struct exynos9610_abox *abox)
+static u64 abox_pcm_update_position(struct abox_stream *st, int dir)
 {
-	u32 status = readl(abox->sfr + ABOX_RDMA_STATUS(ABOX_PCM_RDMA));
+	u32 status = readl(st->abox->sfr + (dir == SNDRV_PCM_STREAM_PLAYBACK ?
+					    ABOX_RDMA_STATUS(ABOX_PCM_RDMA) :
+					    ABOX_WDMA_STATUS(ABOX_PCM_WDMA)));
 
 	if (status & ABOX_RDMA_PROGRESS)
-		WRITE_ONCE(abox->pcm_hw_ptr,
+		WRITE_ONCE(st->hw_ptr,
 			   (FIELD_GET(ABOX_RDMA_RBUF_OFFSET, status) +
 			    FIELD_GET(ABOX_RDMA_RBUF_CNT, status)) << 4);
-	return READ_ONCE(abox->pcm_hw_ptr);
+	return READ_ONCE(st->hw_ptr);
 }
 
 /* The firmware sends no period message on this path: watch the position. */
 static void abox_pcm_period_work(struct work_struct *work)
 {
-	struct exynos9610_abox *abox = container_of(to_delayed_work(work),
-						    struct exynos9610_abox,
-						    pcm_period_work);
+	struct abox_stream *st = container_of(to_delayed_work(work),
+					      struct abox_stream, period_work);
+	struct exynos9610_abox *abox = st->abox;
 	struct snd_pcm_substream *substream;
 	unsigned long flags;
 	u32 period;
 
-	if (!READ_ONCE(abox->pcm_running))
+	if (!READ_ONCE(st->running))
 		return;
 
 	spin_lock_irqsave(&abox->pcm_lock, flags);
-	substream = abox->pcm_substream;
-	if (substream && abox->pcm_running) {
-		period = div_u64(abox_pcm_update_position(abox),
+	substream = st->substream;
+	if (substream && st->running) {
+		period = div_u64(abox_pcm_update_position(st, substream->stream),
 				 snd_pcm_lib_period_bytes(substream));
-		if (period != abox->pcm_last_period) {
-			abox->pcm_last_period = period;
+		if (period != st->last_period) {
+			st->last_period = period;
 			snd_pcm_period_elapsed(substream);
 		}
 	}
 	spin_unlock_irqrestore(&abox->pcm_lock, flags);
 
-	if (READ_ONCE(abox->pcm_running))
-		schedule_delayed_work(&abox->pcm_period_work,
-				      msecs_to_jiffies(abox->pcm_poll_ms));
+	if (READ_ONCE(st->running))
+		schedule_delayed_work(&st->period_work,
+				      msecs_to_jiffies(st->poll_ms));
 }
 
 static int abox_pcm_close(struct snd_soc_component *component,
 			  struct snd_pcm_substream *substream)
 {
 	struct exynos9610_abox *abox = snd_soc_component_get_drvdata(component);
+	struct abox_stream *st = &abox->pcm[substream->stream];
 	unsigned long flags;
 
-	WRITE_ONCE(abox->pcm_running, false);
-	WRITE_ONCE(abox->pcm_ack_enabled, false);
-	cancel_delayed_work_sync(&abox->pcm_period_work);
-	abox_pcm_send(abox, PCM_PLTDAI_CLOSE, 0, 0, 0, 0);
-	abox_pcm_unmap(abox);
+	WRITE_ONCE(st->running, false);
+	WRITE_ONCE(st->ack_enabled, false);
+	cancel_delayed_work_sync(&st->period_work);
+	abox_pcm_send(abox, substream->stream, PCM_PLTDAI_CLOSE, 0, 0, 0, 0);
+	abox_pcm_unmap(st, substream->stream);
 
 	spin_lock_irqsave(&abox->pcm_lock, flags);
-	abox->pcm_substream = NULL;
+	st->substream = NULL;
 	spin_unlock_irqrestore(&abox->pcm_lock, flags);
 	return 0;
 }
@@ -750,6 +804,7 @@ static int abox_pcm_hw_params(struct snd_soc_component *component,
 			      struct snd_pcm_hw_params *params)
 {
 	struct exynos9610_abox *abox = snd_soc_component_get_drvdata(component);
+	struct abox_stream *st = &abox->pcm[substream->stream];
 	struct snd_pcm_runtime *runtime = substream->runtime;
 	size_t map_size = PAGE_ALIGN(runtime->dma_bytes);
 	u32 phyaddr;
@@ -766,24 +821,24 @@ static int abox_pcm_hw_params(struct snd_soc_component *component,
 	 * contiguous in the IOMMU's address space, so go page by page.
 	 */
 	if (abox->iommu_domain) {
-		abox_pcm_unmap(abox);
-		while (abox->pcm_map_size < map_size) {
+		abox_pcm_unmap(st, substream->stream);
+		while (st->map_size < map_size) {
 			phys_addr_t phys;
 
 			phys = iommu_iova_to_phys(abox->iommu_domain,
 						  runtime->dma_addr +
-						  abox->pcm_map_size);
+						  st->map_size);
 			ret = phys ? iommu_map(abox->iommu_domain,
-					       ABOX_IOVA_RDMA_BUFFER(ABOX_PCM_RDMA) +
-					       abox->pcm_map_size,
+					       abox_pcm_iova(substream->stream) +
+					       st->map_size,
 					       phys, PAGE_SIZE,
 					       IOMMU_READ | IOMMU_WRITE,
 					       GFP_KERNEL) : -EFAULT;
 			if (ret)
 				goto err_unmap;
-			abox->pcm_map_size += PAGE_SIZE;
+			st->map_size += PAGE_SIZE;
 		}
-		phyaddr = ABOX_IOVA_RDMA_BUFFER(ABOX_PCM_RDMA);
+		phyaddr = abox_pcm_iova(substream->stream);
 	} else {
 		if (upper_32_bits(runtime->dma_addr))
 			return -EADDRNOTAVAIL;
@@ -791,13 +846,13 @@ static int abox_pcm_hw_params(struct snd_soc_component *component,
 	}
 
 	/* struct PCMTASK_SET_BUFFER: phyaddr, period size, period count. */
-	ret = abox_pcm_send(abox, PCM_SET_BUFFER, phyaddr,
+	ret = abox_pcm_send(abox, substream->stream, PCM_SET_BUFFER, phyaddr,
 			    params_period_bytes(params), params_periods(params), 0);
 	if (ret)
 		goto err_unmap;
 
 	/* struct PCMTASK_HW_PARAMS: sample rate, bit depth, channels. */
-	ret = abox_pcm_send(abox, PCM_PLTDAI_HW_PARAMS, params_rate(params),
+	ret = abox_pcm_send(abox, substream->stream, PCM_PLTDAI_HW_PARAMS, params_rate(params),
 			    params_width(params), params_channels(params), 0);
 	if (ret)
 		goto err_unmap;
@@ -805,7 +860,7 @@ static int abox_pcm_hw_params(struct snd_soc_component *component,
 	return 0;
 
 err_unmap:
-	abox_pcm_unmap(abox);
+	abox_pcm_unmap(st, substream->stream);
 	return ret;
 }
 
@@ -813,10 +868,11 @@ static int abox_pcm_hw_free(struct snd_soc_component *component,
 			    struct snd_pcm_substream *substream)
 {
 	struct exynos9610_abox *abox = snd_soc_component_get_drvdata(component);
+	struct abox_stream *st = &abox->pcm[substream->stream];
 	int ret;
 
-	ret = abox_pcm_send(abox, PCM_PLTDAI_HW_FREE, 0, 0, 0, 0);
-	abox_pcm_unmap(abox);
+	ret = abox_pcm_send(abox, substream->stream, PCM_PLTDAI_HW_FREE, 0, 0, 0, 0);
+	abox_pcm_unmap(st, substream->stream);
 	return ret;
 }
 
@@ -824,15 +880,17 @@ static int abox_pcm_prepare(struct snd_soc_component *component,
 			    struct snd_pcm_substream *substream)
 {
 	struct exynos9610_abox *abox = snd_soc_component_get_drvdata(component);
+	struct abox_stream *st = &abox->pcm[substream->stream];
 
-	WRITE_ONCE(abox->pcm_hw_ptr, 0);
-	return abox_pcm_send(abox, PCM_PLTDAI_PREPARE, 0, 0, 0, 0);
+	WRITE_ONCE(st->hw_ptr, 0);
+	return abox_pcm_send(abox, substream->stream, PCM_PLTDAI_PREPARE, 0, 0, 0, 0);
 }
 
 static int abox_pcm_trigger(struct snd_soc_component *component,
 			    struct snd_pcm_substream *substream, int cmd)
 {
 	struct exynos9610_abox *abox = snd_soc_component_get_drvdata(component);
+	struct abox_stream *st = &abox->pcm[substream->stream];
 	unsigned int uaif = abox_substream_uaif(substream);
 	bool start;
 	u32 ctrl0;
@@ -854,7 +912,7 @@ static int abox_pcm_trigger(struct snd_soc_component *component,
 	}
 
 	/* struct IPC_PCMTASK_MSG.param.trigger is the first parameter. */
-	ret = abox_pcm_send(abox, PCM_PLTDAI_TRIGGER, start ? 1 : 0, 0, 0, 0);
+	ret = abox_pcm_send(abox, substream->stream, PCM_PLTDAI_TRIGGER, start ? 1 : 0, 0, 0, 0);
 
 	/*
 	 * Only start the clocks here.  They go off in abox_uaif_shutdown(),
@@ -862,24 +920,24 @@ static int abox_pcm_trigger(struct snd_soc_component *component,
 	 */
 	if (start) {
 		ctrl0 = readl(abox->sfr + ABOX_UAIF_CTRL0(uaif));
-		writel(ctrl0 | ABOX_UAIF_SPK_ENABLE,
+		writel(ctrl0 | abox_uaif_enable(substream),
 		       abox->sfr + ABOX_UAIF_CTRL0(uaif));
 	}
 
 	if (start) {
 		struct snd_pcm_runtime *runtime = substream->runtime;
 
-		WRITE_ONCE(abox->pcm_hw_ptr, 0);
-		abox->pcm_last_period = 0;
+		WRITE_ONCE(st->hw_ptr, 0);
+		st->last_period = 0;
 		/* Twice a period, so that none is missed. */
-		abox->pcm_poll_ms = max(1UL, runtime->period_size * 500 /
+		st->poll_ms = max(1UL, runtime->period_size * 500 /
 					     runtime->rate);
-		WRITE_ONCE(abox->pcm_running, true);
-		schedule_delayed_work(&abox->pcm_period_work,
-				      msecs_to_jiffies(abox->pcm_poll_ms));
+		WRITE_ONCE(st->running, true);
+		schedule_delayed_work(&st->period_work,
+				      msecs_to_jiffies(st->poll_ms));
 	} else {
-		WRITE_ONCE(abox->pcm_running, false);
-		cancel_delayed_work(&abox->pcm_period_work);
+		WRITE_ONCE(st->running, false);
+		cancel_delayed_work(&st->period_work);
 	}
 
 	return ret;
@@ -889,8 +947,9 @@ static snd_pcm_uframes_t abox_pcm_pointer(struct snd_soc_component *component,
 					  struct snd_pcm_substream *substream)
 {
 	struct exynos9610_abox *abox = snd_soc_component_get_drvdata(component);
+	struct abox_stream *st = &abox->pcm[substream->stream];
 	struct snd_pcm_runtime *runtime = substream->runtime;
-	u64 bytes = abox_pcm_update_position(abox);
+	u64 bytes = abox_pcm_update_position(st, substream->stream);
 	u64 buffer_bytes = snd_pcm_lib_buffer_bytes(substream);
 
 	if (buffer_bytes)
@@ -903,30 +962,29 @@ static int abox_pcm_ack(struct snd_soc_component *component,
 		       struct snd_pcm_substream *substream)
 {
 	struct exynos9610_abox *abox = snd_soc_component_get_drvdata(component);
+	struct abox_stream *st = &abox->pcm[substream->stream];
 	struct snd_pcm_runtime *runtime = substream->runtime;
 	snd_pcm_uframes_t appl_ofs;
 
 	/* The firmware enables host ACK only through PCM_PLTDAI_ACK. */
-	if (!READ_ONCE(abox->pcm_ack_enabled))
+	if (!READ_ONCE(st->ack_enabled))
 		return 0;
 
 	appl_ofs = runtime->control->appl_ptr % runtime->buffer_size;
 
 	/* struct IPC_PCMTASK_MSG.param.pointer is the first parameter. */
-	return abox_pcm_send(abox, PCM_PLTDAI_ACK,
+	return abox_pcm_send(abox, substream->stream, PCM_PLTDAI_ACK,
 			     frames_to_bytes(runtime, appl_ofs), 0, 0, 0);
 }
 
-static void abox_pcm_period_elapsed(struct exynos9610_abox *abox, u32 channel)
+static void abox_pcm_period_elapsed(struct abox_stream *st)
 {
+	struct exynos9610_abox *abox = st->abox;
 	struct snd_pcm_substream *substream;
 	unsigned long flags;
 
-	if (channel != ABOX_PCM_RDMA)
-		return;
-
 	spin_lock_irqsave(&abox->pcm_lock, flags);
-	substream = abox->pcm_substream;
+	substream = st->substream;
 	if (substream && substream->runtime)
 		snd_pcm_period_elapsed(substream);
 	spin_unlock_irqrestore(&abox->pcm_lock, flags);
@@ -996,8 +1054,10 @@ static int abox_uaif_hw_params(struct snd_pcm_substream *substream,
 	writel(ctrl1, abox->sfr + ABOX_UAIF_CTRL1(uaif));
 
 	/* SIFS0 is the mixer's output: silent until it knows the format. */
-	writel((readl(abox->sfr + ABOX_SPUS_CTRL1) & ~ABOX_SPUS_MIXP_FORMAT) |
-	       format, abox->sfr + ABOX_SPUS_CTRL1);
+	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK)
+		writel((readl(abox->sfr + ABOX_SPUS_CTRL1) &
+			~ABOX_SPUS_MIXP_FORMAT) | format,
+		       abox->sfr + ABOX_SPUS_CTRL1);
 	dev_info(abox->dev, "UAIF%u hw_params: %u Hz, %u ch, %u bit, CTRL1=%#x\n",
 		 uaif, params_rate(params), channels, width, ctrl1);
 	return 0;
@@ -1015,7 +1075,7 @@ static int abox_uaif_prepare(struct snd_pcm_substream *substream,
 
 	if (uaif == ABOX_UAIF_CODEC)
 		writel(readl(abox->sfr + ABOX_UAIF_CTRL0(uaif)) |
-		       ABOX_UAIF_SPK_ENABLE, abox->sfr + ABOX_UAIF_CTRL0(uaif));
+		       abox_uaif_enable(substream), abox->sfr + ABOX_UAIF_CTRL0(uaif));
 	return 0;
 }
 
@@ -1026,7 +1086,7 @@ static void abox_uaif_shutdown(struct snd_pcm_substream *substream,
 	unsigned int uaif = abox_dai_uaif(dai);
 	u32 ctrl0 = readl(abox->sfr + ABOX_UAIF_CTRL0(uaif));
 
-	writel(ctrl0 & ~ABOX_UAIF_SPK_ENABLE,
+	writel(ctrl0 & ~abox_uaif_enable(substream),
 	       abox->sfr + ABOX_UAIF_CTRL0(uaif));
 }
 
@@ -1037,7 +1097,7 @@ static const struct snd_soc_dai_ops abox_uaif_dai_ops = {
 	.hw_params = abox_uaif_hw_params,
 };
 
-#define ABOX_UAIF_DAI(uaif)					\
+#define ABOX_UAIF_DAI(uaif, ...)				\
 	{							\
 		.name = "abox-uaif" #uaif,			\
 		.id = ABOX_DAI_ID(uaif),			\
@@ -1051,12 +1111,24 @@ static const struct snd_soc_dai_ops abox_uaif_dai_ops = {
 			.formats = SNDRV_PCM_FMTBIT_S16_LE,	\
 		},						\
 		.ops = &abox_uaif_dai_ops,			\
+		__VA_ARGS__					\
 	}
 
 /* The order is the device tree's: <&abox 0> speaker, <&abox 1> codec. */
 static struct snd_soc_dai_driver abox_uaif_dais[] = {
 	ABOX_UAIF_DAI(2),
-	ABOX_UAIF_DAI(0),
+	ABOX_UAIF_DAI(0,
+		.symmetric_rate = 1,
+		.capture = {
+			.stream_name = "UAIF0 Capture",
+			.channels_min = 2,
+			.channels_max = 2,
+			.rates = SNDRV_PCM_RATE_48000,
+			.rate_min = 48000,
+			.rate_max = 48000,
+			.formats = SNDRV_PCM_FMTBIT_S16_LE,
+		},
+	),
 };
 
 static const struct snd_soc_component_driver abox_component = {
@@ -1092,7 +1164,7 @@ static irqreturn_t abox_irq(int irq, void *data)
 		 * message: the firmware uses it to report each played period.
 		 * Do not read or acknowledge the IPC mailbox for it.
 		 */
-		if (id == RDMA2_BUF_EMPTY)
+		if (id == RDMA2_BUF_EMPTY || id == WDMA1_BUF_FULL)
 			continue;
 
 		if (id < 16) {
@@ -1102,23 +1174,28 @@ static irqreturn_t abox_irq(int irq, void *data)
 			u32 p2 = readl(abox->sram + ABOX_IPC_RX_OFFSET + 16);
 			u32 p3 = readl(abox->sram + ABOX_IPC_RX_OFFSET + 20);
 
-			if (id == IPC_PCMPLAYBACK && abox_verbose)
+			struct abox_stream *st = NULL;
+			int dir = id == IPC_PCMCAPTURE ? SNDRV_PCM_STREAM_CAPTURE :
+							 SNDRV_PCM_STREAM_PLAYBACK;
+
+			if ((id == IPC_PCMPLAYBACK && p1 == ABOX_PCM_RDMA) ||
+			    (id == IPC_PCMCAPTURE && p1 == ABOX_PCM_WDMA))
+				st = &abox->pcm[dir];
+			if (st && abox_verbose)
 				dev_info(abox->dev,
 					 "PCM RX type=%u ch=%u param1=%#x param2=%#x param3=%#x\n",
 					 msgtype, p1, p2, p3,
 					 readl(abox->sram + ABOX_IPC_RX_OFFSET + 24));
-			if (id == IPC_PCMPLAYBACK &&
-			    msgtype == PCM_PLTDAI_ACK) {
-				WRITE_ONCE(abox->pcm_ack_enabled, !!p2);
-			} else if (id == IPC_PCMPLAYBACK &&
-				   msgtype == PCM_PLTDAI_POINTER) {
+			if (st && msgtype == PCM_PLTDAI_ACK) {
+				WRITE_ONCE(st->ack_enabled, !!p2);
+			} else if (st && msgtype == PCM_PLTDAI_POINTER) {
 				u32 pointer = readl(abox->sram +
 						    ABOX_IPC_RX_OFFSET + 16);
 
-				if (pointer >= ABOX_IOVA_RDMA_BUFFER(ABOX_PCM_RDMA))
-					pointer -= ABOX_IOVA_RDMA_BUFFER(ABOX_PCM_RDMA);
-				WRITE_ONCE(abox->pcm_hw_ptr, pointer);
-				abox_pcm_period_elapsed(abox, p1);
+				if (pointer >= abox_pcm_iova(dir))
+					pointer -= abox_pcm_iova(dir);
+				WRITE_ONCE(st->hw_ptr, pointer);
+				abox_pcm_period_elapsed(st);
 			} else if (msgtype == 0x3) {
 				dev_info(abox->dev,
 					 "ABOX boot done: version=%#x string=%#x\n",
@@ -1378,7 +1455,7 @@ static int exynos9610_abox_probe(struct platform_device *pdev)
 {
 	struct exynos9610_abox *abox;
 	u32 version;
-	int ret;
+	int ret, i;
 
 	abox = devm_kzalloc(&pdev->dev, sizeof(*abox), GFP_KERNEL);
 	if (!abox)
@@ -1390,7 +1467,10 @@ static int exynos9610_abox_probe(struct platform_device *pdev)
 		return ret;
 	mutex_init(&abox->ipc_lock);
 	spin_lock_init(&abox->pcm_lock);
-	INIT_DELAYED_WORK(&abox->pcm_period_work, abox_pcm_period_work);
+	for (i = 0; i < ARRAY_SIZE(abox->pcm); i++) {
+		abox->pcm[i].abox = abox;
+		INIT_DELAYED_WORK(&abox->pcm[i].period_work, abox_pcm_period_work);
+	}
 	abox->sfr = devm_platform_ioremap_resource_byname(pdev, "sfr");
 	if (IS_ERR(abox->sfr))
 		return PTR_ERR(abox->sfr);
@@ -1440,7 +1520,7 @@ static int exynos9610_abox_probe(struct platform_device *pdev)
 		goto err_put;
 
 	abox_setup_rates(abox);
-	abox_audio_power_on(abox, ABOX_UAIF_SPEAKER);
+	abox_audio_power_on(abox, ABOX_UAIF_SPEAKER, SNDRV_PCM_STREAM_PLAYBACK);
 
 	version = readl(abox->sfr + ABOX_VERSION);
 	dev_info(&pdev->dev, "ABOX version %#08x\n", version);
@@ -1506,9 +1586,12 @@ err_rpm:
 static void exynos9610_abox_remove(struct platform_device *pdev)
 {
 	struct exynos9610_abox *abox = platform_get_drvdata(pdev);
+	int i;
 
-	WRITE_ONCE(abox->pcm_running, false);
-	cancel_delayed_work_sync(&abox->pcm_period_work);
+	for (i = 0; i < ARRAY_SIZE(abox->pcm); i++) {
+		WRITE_ONCE(abox->pcm[i].running, false);
+		cancel_delayed_work_sync(&abox->pcm[i].period_work);
+	}
 	if (abox->irq_requested)
 		free_irq(abox->irq, abox);
 
