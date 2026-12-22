@@ -317,6 +317,29 @@ static int exynos5_i2c_set_timing(struct exynos5_i2c *i2c, bool hs_timings)
 	int div, clk_cycle, temp;
 
 	/*
+	 * USI v2 controllers (Exynos9610) take thermometer codes for the start
+	 * hold and SCL high times instead of cycle counts, and a divider for a
+	 * bit of fifteen cycles.  Same arithmetic as Samsung's driver.
+	 */
+	if (i2c->usi) {
+		unsigned int bit = hs_timings ? 7 : 90;
+		unsigned int high;
+
+		div = clkin / (op_clk * 15);
+		high = clkin / 1000000 * bit / ((div + 1) * 100);
+		i2c_timing_s2 = 0x03000300 | ((0xff << min(high, 8U)) & 0xff);
+		i2c_timing_s1 = 0x0100ff00 |
+			((0xff << min(high ? high - 1 : 0, 8U)) & 0xff) << 16;
+		writel(i2c_timing_s1, i2c->regs + (hs_timings ?
+			HSI2C_TIMING_HS1 : HSI2C_TIMING_FS1));
+		writel(i2c_timing_s2, i2c->regs + (hs_timings ?
+			HSI2C_TIMING_HS2 : HSI2C_TIMING_FS2));
+		writel(div << 16, i2c->regs + (hs_timings ?
+			HSI2C_TIMING_HS3 : HSI2C_TIMING_FS3));
+		return 0;
+	}
+
+	/*
 	 * In case of HSI2C controllers in ExynosAutoV9:
 	 *
 	 * FSCL = IPCLK / ((CLK_DIV + 1) * 16)
@@ -472,8 +495,8 @@ static void exynos5_i2c_init(struct exynos5_i2c *i2c)
 	i2c_timeout &= ~HSI2C_TIMEOUT_EN;
 	writel(i2c_timeout, i2c->regs + HSI2C_TIMEOUT);
 
-	writel((HSI2C_FUNC_MODE_I2C | HSI2C_MASTER),
-					i2c->regs + HSI2C_CTL);
+	writel(i2c->usi ? HSI2C_MASTER : HSI2C_FUNC_MODE_I2C | HSI2C_MASTER,
+	       i2c->regs + HSI2C_CTL);
 	writel(HSI2C_TRAILING_COUNT, i2c->regs + HSI2C_TRAILIG_CTL);
 
 	if (i2c->op_clock >= I2C_MAX_FAST_MODE_PLUS_FREQ) {
