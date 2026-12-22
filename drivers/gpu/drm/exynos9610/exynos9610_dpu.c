@@ -357,6 +357,23 @@ static int exynos9610_dpu_trigger_show(struct seq_file *seq, void *unused)
 	seq_printf(seq, "hw_sw_trig_control: 0x%08x\n",
 		   dpu_read(dpu, dpu->decon, DECON_HW_SW_TRIG_CONTROL));
 
+	/*
+	 * Whether the pipe produces frames: the log of a resume that leaves the
+	 * panel without a picture reads the same as that of a good one.
+	 */
+	seq_printf(seq, "global_control: 0x%08x\n",
+		   dpu_read(dpu, dpu->decon, DECON_GLOBAL_CONTROL));
+	seq_printf(seq, "update_req: 0x%08x\n",
+		   dpu_read(dpu, dpu->decon, DECON_UPDATE_REQ));
+	seq_printf(seq, "data_path: 0x%08x\n",
+		   dpu_read(dpu, dpu->decon, DECON_DATA_PATH_CONTROL_0));
+	seq_printf(seq, "frame_count: %u\n",
+		   dpu_read(dpu, dpu->decon, DECON_FRAME_COUNT));
+	seq_printf(seq, "idma: enable 0x%08x in_con 0x%08x base 0x%08x\n",
+		   dpu_read(dpu, dpu->idma, IDMA_ENABLE),
+		   dpu_read(dpu, dpu->idma, IDMA_IN_CON),
+		   dpu_read(dpu, dpu->idma, IDMA_IN_BASE_ADDR_Y));
+
 	return 0;
 }
 
