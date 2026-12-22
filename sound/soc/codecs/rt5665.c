@@ -4538,6 +4538,11 @@ MODULE_DEVICE_TABLE(i2c, rt5665_i2c_id);
 
 static int rt5665_parse_dt(struct rt5665_priv *rt5665, struct device *dev)
 {
+	u32 sysclk;
+
+	if (!of_property_read_u32(dev->of_node, "realtek,sysclk", &sysclk))
+		rt5665->sysclk = sysclk;
+
 	rt5665->pdata.in1_diff = of_property_read_bool(dev->of_node,
 					"realtek,in1-differential");
 	rt5665->pdata.in2_diff = of_property_read_bool(dev->of_node,

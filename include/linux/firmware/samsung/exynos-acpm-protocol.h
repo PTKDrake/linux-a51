@@ -71,4 +71,56 @@ struct acpm_handle *devm_acpm_get_by_node(struct device *dev,
 					  struct device_node *np);
 struct acpm_handle *devm_acpm_get_by_phandle(struct device *dev);
 
+/**
+ * enum acpm_front_mode - how a TYPE_BUFFER channel advertises a new message
+ * @ACPM_FRONT_REAR_NEXT: publish rear + 1, a raw counter the firmware compares
+ * @ACPM_FRONT_VENDOR: replicate the vendor driver, which writes
+ *		      (front + 1) % q_len and therefore leaves a single-slot
+ *		      buffer's front at zero and relies on the doorbell alone
+ */
+enum acpm_front_mode {
+	ACPM_FRONT_REAR_NEXT = 0,
+	ACPM_FRONT_VENDOR,
+};
+
+/**
+ * struct acpm_xfer - one ACPM message exchange
+ * @txd: request words
+ * @rxd: buffer for the response words
+ * @txcnt: request length in 32-bit words
+ * @rxcnt: response buffer length in 32-bit words
+ * @acpm_chan_id: ACPM channel id
+ * @no_wait: post the request and return instead of waiting for a response
+ *
+ * Some firmware channels are fire-and-forget: the request is answered by the
+ * firmware acting on it, and waiting for a response word would only time out
+ * on a message that was delivered.  DVFS is one of those.
+ */
+struct acpm_xfer {
+	const u32 *txd __counted_by_ptr(txcnt);
+	u32 *rxd __counted_by_ptr(rxcnt);
+	size_t txcnt;
+	size_t rxcnt;
+	unsigned int acpm_chan_id;
+	bool no_wait;
+	enum acpm_front_mode front_mode;
+};
+
+int acpm_do_xfer(struct acpm_handle *handle,
+		 const struct acpm_xfer *xfer);
+
+/**
+ * acpm_do_cmd() - exchange one raw message with the ACPM firmware
+ * @handle: ACPM handle
+ * @acpm_chan_id: ACPM channel id
+ * @cmd: message words, also used for the response in place
+ * @words: number of 32-bit words in @cmd
+ *
+ * Sends @cmd to the firmware and waits for the reply, which is written back
+ * into @cmd.  The firmware expects the request words to start with a
+ * command-specific payload ({id, value, command, arg} for the DVFS channel).
+ */
+int acpm_do_cmd(struct acpm_handle *handle, unsigned int acpm_chan_id,
+		u32 *cmd, unsigned int words);
+
 #endif /* __EXYNOS_ACPM_PROTOCOL_H */

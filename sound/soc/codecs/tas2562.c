@@ -383,8 +383,27 @@ static int tas2562_mute(struct snd_soc_dai *dai, int mute, int direction)
 static int tas2562_codec_probe(struct snd_soc_component *component)
 {
 	struct tas2562_data *tas2562 = snd_soc_component_get_drvdata(component);
+	int ret;
 
 	tas2562->component = component;
+
+	/*
+	 * The hardware resets ASI1 Sel to "I2C offset", which leaves the I2S
+	 * input disconnected until userspace programs the mux.  Select the
+	 * left slot by default so a simple-audio-card link plays immediately.
+	 */
+	ret = snd_soc_component_update_bits(component, TAS2562_TDM_CFG2,
+					    TAS2562_TDM_CFG2_ASI1_SRC_MASK,
+					    TAS2562_TDM_CFG2_ASI1_SRC_LEFT);
+	if (ret < 0)
+		return ret;
+
+	/*
+	 * DVC_CFG1..4 reset to 0x40000000, i.e. 0 dB, but volume_lvl starts at
+	 * zero and would report -110 dB to ALSA until userspace writes it.
+	 * Keep the cached value in sync with the hardware.
+	 */
+	tas2562->volume_lvl = 110;
 
 	if (tas2562->sdz_gpio)
 		gpiod_set_value_cansleep(tas2562->sdz_gpio, 1);
@@ -724,7 +743,7 @@ static int tas2562_parse_dt(struct tas2562_data *tas2562)
 		return -EINVAL;
 	}
 
-	return ret;
+	return 0;
 }
 
 static const struct i2c_device_id tas2562_id[] = {
@@ -751,7 +770,9 @@ static int tas2562_probe(struct i2c_client *client)
 	/* Register default is 0x40400000, this is closest */
 	data->volume_lvl = (ARRAY_SIZE(float_vol_db_lookup) - 1) * 2;
 
-	tas2562_parse_dt(data);
+	ret = tas2562_parse_dt(data);
+	if (ret)
+		return ret;
 
 	data->regmap = devm_regmap_init_i2c(client, &tas2562_regmap_config);
 	if (IS_ERR(data->regmap)) {

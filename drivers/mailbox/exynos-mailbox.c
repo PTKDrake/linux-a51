@@ -8,6 +8,7 @@
 #include <linux/bitops.h>
 #include <linux/bits.h>
 #include <linux/clk.h>
+#include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/mailbox_controller.h>
 #include <linux/mailbox/exynos-message.h>
@@ -43,6 +44,11 @@
  *			interrupts.
  * @num_chans:		number of channels the mailbox can support (hardware
  *			capability).
+ * @intsr:		offset to the status register of the interrupts the
+ *			firmware raises, 0 when only polling is supported.
+ * @intcr:		offset to the clear register of the same interrupts.
+ * @credit:		offset to the generation register that hands an RX
+ *			credit back to the firmware.
  */
 struct exynos_mbox_driver_data {
 	u32 intgr;
@@ -50,6 +56,9 @@ struct exynos_mbox_driver_data {
 	u32 intmr;
 	u32 intmr_mask;
 	int num_chans;
+	u32 intsr;
+	u32 intcr;
+	u32 credit;
 };
 
 /**
@@ -57,11 +66,13 @@ struct exynos_mbox_driver_data {
  * @regs:	mailbox registers base address.
  * @mbox:	pointer to the mailbox controller.
  * @data:	pointer to driver platform-specific data.
+ * @irq_status:	interrupts latched by the hard handler for its thread.
  */
 struct exynos_mbox {
 	void __iomem *regs;
 	struct mbox_controller *mbox;
 	const struct exynos_mbox_driver_data *data;
+	u32 irq_status;
 };
 
 static const struct exynos_mbox_driver_data exynos850_mbox_data = {
@@ -72,6 +83,23 @@ static const struct exynos_mbox_driver_data exynos850_mbox_data = {
 	.num_chans = EXYNOS850_MBOX_CHAN_COUNT,
 };
 
+/*
+ * Exynos9611 (vendor drivers/soc/samsung/acpm/acpm_ipc.h): the Exynos850
+ * layout. The firmware is woken through the APM NVIC, BIT(id) << 16 in INTGR0;
+ * INTGR1 only returns RX credits. INTMR0 masks the doorbells the AP may raise
+ * and must be left alone: masking it silently disables every request.
+ */
+static const struct exynos_mbox_driver_data exynos9611_mbox_data = {
+	.intgr = EXYNOS850_MBOX_INTGR0,
+	.intgr_shift = 16,
+	.intmr = EXYNOS850_MBOX_INTMR1,
+	.intmr_mask = EXYNOS850_MBOX_INTMR1_MASK,
+	.num_chans = EXYNOS850_MBOX_CHAN_COUNT,
+	.intsr = 0x28,
+	.intcr = 0x20,
+	.credit = 0x1c,
+};
+
 static const struct exynos_mbox_driver_data exynos_gs101_mbox_data = {
 	.intgr = EXYNOS_MBOX_INTGR1,
 	.intgr_shift = 0,
@@ -79,6 +107,16 @@ static const struct exynos_mbox_driver_data exynos_gs101_mbox_data = {
 	.intmr_mask = EXYNOS_MBOX_INTMR0_MASK,
 	.num_chans = EXYNOS_MBOX_CHAN_COUNT,
 };
+
+static void exynos_mbox_unmask(struct exynos_mbox *exynos_mbox,
+			       unsigned int chan_id)
+{
+	void __iomem *intmr = exynos_mbox->regs + exynos_mbox->data->intmr;
+	u32 mask = readl(intmr);
+
+	if (mask & BIT(chan_id))
+		writel(mask & ~BIT(chan_id), intmr);
+}
 
 static int exynos_mbox_send_data(struct mbox_chan *chan, void *data)
 {
@@ -96,6 +134,14 @@ static int exynos_mbox_send_data(struct mbox_chan *chan, void *data)
 		return -EINVAL;
 	}
 
+	/*
+	 * The firmware answers on the interrupt bit of the ACPM channel the
+	 * message belongs to, while startup() only unmasks the one mailbox
+	 * channel the client requested.
+	 */
+	if (exynos_mbox->data->intsr)
+		exynos_mbox_unmask(exynos_mbox, msg->chan_id);
+
 	/* Ring the doorbell */
 	writel(BIT(msg->chan_id) << exynos_mbox->data->intgr_shift,
 	       exynos_mbox->regs + exynos_mbox->data->intgr);
@@ -103,8 +149,86 @@ static int exynos_mbox_send_data(struct mbox_chan *chan, void *data)
 	return 0;
 }
 
+static int exynos_mbox_startup(struct mbox_chan *chan)
+{
+	struct exynos_mbox *exynos_mbox = dev_get_drvdata(chan->mbox->dev);
+
+	if (exynos_mbox->data->intsr)
+		exynos_mbox_unmask(exynos_mbox, chan - chan->mbox->chans);
+
+	return 0;
+}
+
+static irqreturn_t exynos_mbox_irq(int irq, void *data)
+{
+	struct exynos_mbox *exynos_mbox = data;
+	u32 status;
+
+	status = readl(exynos_mbox->regs + exynos_mbox->data->intsr);
+	if (!status)
+		return IRQ_NONE;
+
+	/* Acknowledge the pending interrupts before waking the thread. */
+	writel(status, exynos_mbox->regs + exynos_mbox->data->intcr);
+	exynos_mbox->irq_status = status;
+
+	return IRQ_WAKE_THREAD;
+}
+
+static irqreturn_t exynos_mbox_irq_thread(int irq, void *data)
+{
+	struct exynos_mbox *exynos_mbox = data;
+	struct mbox_controller *mbox = exynos_mbox->mbox;
+	int i;
+
+	for (i = 0; i < mbox->num_chans; i++)
+		if (exynos_mbox->irq_status & BIT(i))
+			mbox_chan_received_data(&mbox->chans[i], NULL);
+
+	return IRQ_HANDLED;
+}
+
+/**
+ * exynos_mbox_chan_ack() - acknowledge a channel and return its RX credit.
+ * @chan:	mailbox channel.
+ * @chan_id:	hardware channel id whose data was consumed.
+ *
+ * The Exynos9611 firmware stops delivering on a channel until the AP clears
+ * the pending bit and hands back a credit, as the vendor driver does after
+ * draining a queue. No-op on SoCs that do not need it.
+ */
+void exynos_mbox_chan_ack(struct mbox_chan *chan, unsigned int chan_id)
+{
+	struct exynos_mbox *exynos_mbox = dev_get_drvdata(chan->mbox->dev);
+
+	if (!exynos_mbox->data->intsr || chan_id >= exynos_mbox->data->num_chans)
+		return;
+
+	writel(BIT(chan_id), exynos_mbox->regs + exynos_mbox->data->intcr);
+	writel(BIT(chan_id), exynos_mbox->regs + exynos_mbox->data->credit);
+}
+EXPORT_SYMBOL_GPL(exynos_mbox_chan_ack);
+
+/**
+ * exynos_mbox_int_status() - read the raw interrupt status register
+ * @chan: mailbox channel used for the query
+ *
+ * Return: raw INTSR value, or 0 when the SoC has none described.
+ */
+u32 exynos_mbox_int_status(struct mbox_chan *chan)
+{
+	struct exynos_mbox *exynos_mbox = dev_get_drvdata(chan->mbox->dev);
+
+	if (!exynos_mbox->data->intsr)
+		return 0;
+
+	return readl(exynos_mbox->regs + exynos_mbox->data->intsr);
+}
+EXPORT_SYMBOL_GPL(exynos_mbox_int_status);
+
 static const struct mbox_chan_ops exynos_mbox_chan_ops = {
 	.send_data = exynos_mbox_send_data,
+	.startup = exynos_mbox_startup,
 };
 
 static struct mbox_chan *exynos_mbox_of_xlate(struct mbox_controller *mbox,
@@ -135,6 +259,10 @@ static const struct of_device_id exynos_mbox_match[] = {
 	{
 		.compatible = "samsung,exynos850-mbox",
 		.data = &exynos850_mbox_data
+	},
+	{
+		.compatible = "samsung,exynos9611-mbox",
+		.data = &exynos9611_mbox_data
 	},
 	{},
 };
@@ -169,7 +297,8 @@ static int exynos_mbox_probe(struct platform_device *pdev)
 	if (IS_ERR(exynos_mbox->regs))
 		return PTR_ERR(exynos_mbox->regs);
 
-	pclk = devm_clk_get_enabled(dev, "pclk");
+	/* Exynos9611 keeps the clock running from the boot chain: no clock in DT. */
+	pclk = devm_clk_get_optional_enabled(dev, "pclk");
 	if (IS_ERR(pclk))
 		return dev_err_probe(dev, PTR_ERR(pclk),
 				     "Failed to enable clock.\n");
@@ -187,6 +316,21 @@ static int exynos_mbox_probe(struct platform_device *pdev)
 
 	/* Mask out all interrupts. We support just polling channels for now. */
 	writel(data->intmr_mask, exynos_mbox->regs + data->intmr);
+
+	if (data->intsr) {
+		int irq = platform_get_irq(pdev, 0);
+		int ret;
+
+		if (irq < 0)
+			return irq;
+
+		ret = devm_request_threaded_irq(dev, irq, exynos_mbox_irq,
+						exynos_mbox_irq_thread,
+						IRQF_ONESHOT, dev_name(dev),
+						exynos_mbox);
+		if (ret)
+			return dev_err_probe(dev, ret, "Failed to request IRQ.\n");
+	}
 
 	return devm_mbox_controller_register(dev, mbox);
 }

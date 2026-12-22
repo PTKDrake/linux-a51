@@ -75,4 +75,67 @@ config SAMSUNG_PM_CHECK_CHUNKSIZE
 config EXYNOS_REGULATOR_COUPLER
 	bool "Exynos SoC Regulator Coupler" if COMPILE_TEST
 	depends on ARCH_EXYNOS || COMPILE_TEST
+
+config EXYNOS9611_MSHC_SNAPSHOT
+	bool "Exynos9611 MSHC read-only snapshot diagnostic"
+	depends on ARCH_EXYNOS && COMMON_CLK && OF
+	help
+	  Enable a test-only, read-only register snapshot endpoint for the
+	  Exynos9611 MSHC. It enables the controller's bus clocks briefly,
+	  reads identification and clock-state registers, and exposes the
+	  captured values through a read-only misc device. It does not reset
+	  the controller or issue MMC/SD commands.
 endif
+
+config EXYNOS9610_CPUHP
+	bool "Exynos 9610/9611 CPU hotplug power sequencing"
+	depends on ARCH_EXYNOS || COMPILE_TEST
+	help
+	  Program the CPUCFG power gates around CPU hotplug on Samsung
+	  Exynos 9610/9611 SoCs.  The PSCI implementation of the bootloader
+	  cannot power a core back up after CPU_OFF, so the power gate has to
+	  be handled by Linux before PSCI is asked to start the core.
+
+config EXYNOS9610_G3D_PD
+	tristate "Exynos 9610 G3D power-domain experiment"
+	depends on ARCH_EXYNOS || COMPILE_TEST
+	help
+	  Experimental driver for the Mali-G72 power domain (PMU + 0x4060).
+	  It exposes debugfs knobs to power the domain down and back up with the
+	  vendor register sequences, so the sequence can be validated by hand
+	  before any device is attached to the domain.
+
+config EXYNOS9610_WLBT
+	tristate "Exynos 9610 SCSC/WLBT Wi-Fi and Bluetooth transport"
+	depends on ARCH_EXYNOS || COMPILE_TEST
+	depends on ARM64
+	depends on EXYNOS9610_ABOX
+	help
+	  Power up the Samsung SCSC ("mx140") WiFi/Bluetooth subsystem, load
+	  its firmware and drive its Wi-Fi transport over the HIP4 queues: a
+	  station interface on 2.4 and 5 GHz with WPA2 and WPA3, registered
+	  with cfg80211.
+
+	  When CONFIG_BT is enabled the same driver also starts the peer Bluetooth
+	  service over the shared service-management channel, lays out the BHCS
+	  and BSMHCP shared memory, and registers an HCI device driven through
+	  the Bluetooth core.
+
+	  The Galaxy A51 has no SDIO and no PCIe WiFi, so this block is the
+	  only route to a built-in wireless interface.  Say M unless you are
+	  working on that port.
+
+config EXYNOS9610_DISPAUD_PD
+	bool "Exynos 9610 DISPAUD power domain"
+	depends on ARCH_EXYNOS || COMPILE_TEST
+	help
+	  Power up the audio DSP power domain at boot.  CMU_DISPAUD, the ABOX
+	  registers and the ABOX SRAM are unreachable while the domain is off.
+
+config EXYNOS9610_ABOX
+	tristate "Exynos 9610 ABOX audio"
+	depends on ARCH_EXYNOS || COMPILE_TEST
+	depends on SND_SOC
+	help
+	  Program the audio PLL and bus clocks, probe the ABOX DSP block and
+	  expose its RDMA playback path and UAIF0 DAI as an ASoC component.

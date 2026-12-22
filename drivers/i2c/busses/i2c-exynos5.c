@@ -59,6 +59,13 @@
 #define HSI2C_TIMING_SLA	0x6C
 #define HSI2C_ADDR		0x70
 
+/*
+ * USI wrapper around the HSI2C block.  USI_RESET is active high and resets
+ * to 1, holding the I2C pads in reset until it is explicitly cleared.
+ */
+#define HSI2C_USI_CON		0xC4
+#define HSI2C_USI_RESET		BIT(0)
+
 /* I2C_CTL Register bits */
 #define HSI2C_FUNC_MODE_I2C			(1u << 0)
 #define HSI2C_MASTER				(1u << 3)
@@ -205,6 +212,9 @@ struct exynos5_i2c {
 
 	/* Version of HS-I2C Hardware */
 	const struct exynos_hsi2c_variant *variant;
+
+	/* HSI2C instance wrapped by a USI block */
+	bool usi;
 };
 
 /**
@@ -256,6 +266,9 @@ static const struct of_device_id exynos5_i2c_match[] = {
 	}, {
 		.compatible = "samsung,exynos5260-hsi2c",
 		.data = &exynos5260_hsi2c_data
+	}, {
+		.compatible = "samsung,exynos9610-hsi2c",
+		.data = &exynos7_hsi2c_data
 	}, {
 		.compatible = "samsung,exynos7-hsi2c",
 		.data = &exynos7_hsi2c_data
@@ -472,9 +485,22 @@ static void exynos5_i2c_init(struct exynos5_i2c *i2c)
 	writel(i2c_conf | HSI2C_AUTO_MODE, i2c->regs + HSI2C_CONF);
 }
 
+static void exynos_usi_init(struct exynos5_i2c *i2c)
+{
+	u32 val;
+
+	if (!i2c->usi)
+		return;
+
+	val = readl(i2c->regs + HSI2C_USI_CON);
+	writel(val & ~HSI2C_USI_RESET, i2c->regs + HSI2C_USI_CON);
+}
+
 static void exynos5_i2c_reset(struct exynos5_i2c *i2c)
 {
 	u32 i2c_ctl;
+
+	exynos_usi_init(i2c);
 
 	/* Set and clear the bit for reset */
 	i2c_ctl = readl(i2c->regs + HSI2C_CTL);
@@ -951,6 +977,7 @@ static int exynos5_i2c_probe(struct platform_device *pdev)
 	}
 
 	i2c->variant = of_device_get_match_data(&pdev->dev);
+	i2c->usi = of_property_read_bool(np, "samsung,usi-i2c-v2");
 
 	ret = exynos5_hsi2c_clock_setup(i2c);
 	if (ret)

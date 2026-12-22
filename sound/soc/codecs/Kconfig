@@ -1884,7 +1884,7 @@ config SND_SOC_RT5663
 	depends on I2C
 
 config SND_SOC_RT5665
-	tristate
+	tristate "Realtek RT5665/RT5666 Codec"
 	depends on I2C
 
 config SND_SOC_RT5668

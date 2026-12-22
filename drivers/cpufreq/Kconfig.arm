@@ -273,3 +273,31 @@ config ARM_PXA2xx_CPUFREQ
 	  This add the CPUFreq driver support for Intel PXA2xx SOCs.
 
 	  If in doubt, say N.
+
+config ARM_EXYNOS_ACPM_DVFS
+	tristate "Exynos ACPM DVFS client"
+	depends on ARCH_EXYNOS || COMPILE_TEST
+	depends on EXYNOS_ACPM_PROTOCOL
+	help
+	  Say Y to enable the client that talks to the ACPM firmware for CPU
+	  DVFS on Samsung Exynos9610/9611.  The firmware owns the CPU clocks
+	  and their PMIC voltages, so frequency changes are mailbox requests.
+
+	  If in doubt, say N.
+
+config EXYNOS9610_CPUCLK
+	tristate "Exynos9610 CPU cluster clock control"
+	depends on ARCH_EXYNOS || COMPILE_TEST
+	depends on EXYNOS_ACPM_PROTOCOL
+	help
+	  Direct control of the Exynos9610 CPU cluster clocks (CMU_CPUCL0 and
+	  CMU_CPUCL1).  The ACPM firmware owns CPU DVFS on this SoC but does
+	  not service the DVFS channel, so the clusters would otherwise stay at
+	  the rate the boot chain programmed.
+
+	  This driver reprograms the cluster PLLs itself and scales the
+	  cluster rails through the ACPM PMIC interface, using the operating
+	  points and voltages the vendor tables in ECT describe.  The rails are
+	  raised before the frequency goes up and lowered only after it has
+	  come down, and the policies register as thermal cooling devices so
+	  the thermal zones can throttle the clusters.
