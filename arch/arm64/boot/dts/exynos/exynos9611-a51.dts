@@ -597,20 +597,26 @@
 };
 
 /*
- * Internal speaker: TAS2562 smart amplifier on CMGP USI_0 I2C and ABOX
- * UAIF2.  Downstream uses ti,reset-gpio and a number of vendor properties;
- * mainline models the same line as shutdown-gpios and leaves the remaining
- * tuning to the codec controls.
+ * Internal speaker: smart amplifier on CMGP USI_0 I2C and ABOX UAIF2. Which
+ * one is fitted depends on the board: Samsung's overlays (exynos9611-a51_eur_
+ * open) have the RT5510 for hw_rev 3-6 (REV01) and the TAS2562 from hw_rev 7
+ * (REV02), and the live tree of an SM-A515F REV01 has the RT5510 only.
  */
 &hsi2c_3 {
 	status = "okay";
+
+	rt5510: speaker@34 {
+		compatible = "richtek,rt5510";
+		reg = <0x34>;
+		#sound-dai-cells = <0>;
+	};
 
 	tas2562: speaker@4c {
 		compatible = "ti,tas2562";
 		reg = <0x4c>;
 		#sound-dai-cells = <0>;
 		shutdown-gpios = <&gpm0 0 GPIO_ACTIVE_HIGH>;
-		status = "okay";
+		status = "disabled";
 	};
 };
 
@@ -1083,7 +1089,7 @@
 		};
 
 		codec_dai: simple-audio-card,codec {
-			sound-dai = <&tas2562>;
+			sound-dai = <&rt5510>;
 		};
 	};
 
