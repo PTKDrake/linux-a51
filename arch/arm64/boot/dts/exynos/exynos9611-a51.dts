@@ -283,6 +283,15 @@
 			no-map;
 		};
 
+		/*
+		 * U-Boot's console log, and in the last 4 KiB uniLoader's record
+		 * of what it started: kept across a reset to be read from here.
+		 */
+		uboot_log: uboot-log@c8f00000 {
+			reg = <0x0 0xc8f00000 0x100000>;
+			no-map;
+		};
+
 		/* Log buffer the secure world writes to (stock seclog_mem) */
 		seclog_mem: seclog@c0000000 {
 			reg = <0x0 0xc0000000 0x80000>;
