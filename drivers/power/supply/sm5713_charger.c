@@ -1149,3 +1149,4 @@ module_i2c_driver(sm5713_chg_driver);
 
 MODULE_DESCRIPTION("Silicon Mitus SM5713 charger driver");
 MODULE_LICENSE("GPL");
+MODULE_IMPORT_NS("IIO_CONSUMER");
