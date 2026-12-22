@@ -697,8 +697,8 @@ static int abox_pcm_close(struct snd_soc_component *component,
 	WRITE_ONCE(abox->pcm_running, false);
 	WRITE_ONCE(abox->pcm_ack_enabled, false);
 	cancel_delayed_work_sync(&abox->pcm_period_work);
-	abox_pcm_unmap(abox);
 	abox_pcm_send(abox, PCM_PLTDAI_CLOSE, 0, 0, 0, 0);
+	abox_pcm_unmap(abox);
 
 	spin_lock_irqsave(&abox->pcm_lock, flags);
 	abox->pcm_substream = NULL;
@@ -712,36 +712,43 @@ static int abox_pcm_hw_params(struct snd_soc_component *component,
 {
 	struct exynos9610_abox *abox = snd_soc_component_get_drvdata(component);
 	struct snd_pcm_runtime *runtime = substream->runtime;
-	phys_addr_t phys = virt_to_phys(runtime->dma_area);
-	dma_addr_t dma_addr = runtime->dma_addr;
 	size_t map_size = PAGE_ALIGN(runtime->dma_bytes);
 	u32 phyaddr;
 	int ret;
 
-	dev_info(abox->dev,
-		 "PCM map area=%p dma=%pad phys=%pa bytes=%zu\n",
-		 runtime->dma_area, &dma_addr, &phys, map_size);
-
-	if (!map_size || phys >> 32)
-		return -EADDRNOTAVAIL;
+	if (!map_size)
+		return -EINVAL;
 
 	/*
 	 * The firmware does not know the Linux DMA address: downstream maps
 	 * each RDMA buffer at a fixed IOVA and passes that to the DSP.  Do the
 	 * same, otherwise PCM_SET_BUFFER points at an address the ABOX MMU
-	 * cannot see and playback stalls with EIO.
+	 * cannot see and playback stalls with EIO.  The buffer is only
+	 * contiguous in the IOMMU's address space, so go page by page.
 	 */
 	if (abox->iommu_domain) {
 		abox_pcm_unmap(abox);
-		ret = iommu_map(abox->iommu_domain, ABOX_IOVA_RDMA_BUFFER(ABOX_PCM_RDMA),
-				phys, map_size,
-				IOMMU_READ | IOMMU_WRITE, GFP_KERNEL);
-		if (ret)
-			return ret;
-		abox->pcm_map_size = map_size;
+		while (abox->pcm_map_size < map_size) {
+			phys_addr_t phys;
+
+			phys = iommu_iova_to_phys(abox->iommu_domain,
+						  runtime->dma_addr +
+						  abox->pcm_map_size);
+			ret = phys ? iommu_map(abox->iommu_domain,
+					       ABOX_IOVA_RDMA_BUFFER(ABOX_PCM_RDMA) +
+					       abox->pcm_map_size,
+					       phys, PAGE_SIZE,
+					       IOMMU_READ | IOMMU_WRITE,
+					       GFP_KERNEL) : -EFAULT;
+			if (ret)
+				goto err_unmap;
+			abox->pcm_map_size += PAGE_SIZE;
+		}
 		phyaddr = ABOX_IOVA_RDMA_BUFFER(ABOX_PCM_RDMA);
 	} else {
-		phyaddr = (u32)phys;
+		if (upper_32_bits(runtime->dma_addr))
+			return -EADDRNOTAVAIL;
+		phyaddr = runtime->dma_addr;
 	}
 
 	/* struct PCMTASK_SET_BUFFER: phyaddr, period size, period count. */
@@ -1162,6 +1169,27 @@ static void abox_iommu_teardown(struct exynos9610_abox *abox)
 	abox->iommu_domain = NULL;
 }
 
+static void abox_cpu_power_down(struct exynos9610_abox *abox)
+{
+	u32 val, status;
+	int i;
+
+	val = readl(abox->pmu + ABOX_CPU_CONFIGURATION);
+	writel(val & ~ABOX_CPU_LOCAL_PWR_CFG,
+	       abox->pmu + ABOX_CPU_CONFIGURATION);
+	val = readl(abox->pmu + ABOX_CPU_OPTION);
+	writel(val & ~ABOX_CPU_OPTION_ENABLE_CPU,
+	       abox->pmu + ABOX_CPU_OPTION);
+	for (i = 0; i < 100; i++) {
+		status = readl(abox->pmu + ABOX_CPU_STATUS);
+		if (!(status & BIT(0)))
+			break;
+		mdelay(1);
+	}
+	dev_info(abox->dev, "CPU powered down, STATUS=%#x after %d ms\n",
+		 status, i);
+}
+
 static int abox_boot_firmware(struct exynos9610_abox *abox)
 {
 	const struct firmware *sram_fw, *dram_fw;
@@ -1192,20 +1220,7 @@ static int abox_boot_firmware(struct exynos9610_abox *abox)
 	 * A previous load may have left the ABOX CPU running.  Power it down
 	 * before overwriting SRAM so the new firmware starts from reset.
 	 */
-	val = readl(abox->pmu + ABOX_CPU_CONFIGURATION);
-	writel(val & ~ABOX_CPU_LOCAL_PWR_CFG,
-	       abox->pmu + ABOX_CPU_CONFIGURATION);
-	val = readl(abox->pmu + ABOX_CPU_OPTION);
-	writel(val & ~ABOX_CPU_OPTION_ENABLE_CPU,
-	       abox->pmu + ABOX_CPU_OPTION);
-	for (i = 0; i < 100; i++) {
-		status = readl(abox->pmu + ABOX_CPU_STATUS);
-		if (!(status & BIT(0)))
-			break;
-		mdelay(1);
-	}
-	dev_info(abox->dev, "CPU powered down, STATUS=%#x after %d ms\n",
-		 status, i);
+	abox_cpu_power_down(abox);
 
 	memcpy_toio(abox->sram, sram_fw->data, sram_fw->size);
 	memset_io(abox->sram + sram_fw->size, 0,
@@ -1416,6 +1431,9 @@ static void exynos9610_abox_remove(struct platform_device *pdev)
 	if (abox->irq_requested)
 		free_irq(abox->irq, abox);
 
+	/* Its next access would fault once the IOMMU mappings are gone. */
+	if (abox->booted)
+		abox_cpu_power_down(abox);
 	abox->booted = false;
 	if (abox_priv == abox)
 		abox_priv = NULL;
