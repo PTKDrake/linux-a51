@@ -258,6 +258,29 @@
 		};
 
 		/*
+		 * Samsung's EL2 hypervisor: code and early heap. S-Boot adds
+		 * both only to the device tree it boots itself, and touching
+		 * them resets the SoC without a word. Read from the live tree of
+		 * a 6 GB SM-A515F; the heap is the last 34 MiB of RAM, so other
+		 * RAM sizes need another address.
+		 */
+		el2_code: el2-code@87000000 {
+			reg = <0x0 0x87000000 0x200000>;
+			no-map;
+		};
+
+		el2_heap: el2-heap@97de00000 {
+			reg = <0x9 0x7de00000 0x2200000>;
+			no-map;
+		};
+
+		/* Log buffer the secure world writes to (stock seclog_mem) */
+		seclog_mem: seclog@c0000000 {
+			reg = <0x0 0xc0000000 0x80000>;
+			no-map;
+		};
+
+		/*
 		 * 16 MiB of MIF DRAM for the SCSC/WLBT subsystem (WiFi and
 		 * Bluetooth).  The peer boots its firmware from this window and
 		 * sees it at 0x80000000 through the data bus controller, which
