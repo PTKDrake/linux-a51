@@ -280,9 +280,10 @@ static int exynos9610_dsim_send(struct exynos9610_dsim *dsim, u32 type, u32 data
  * that is safe to perform on a running system: it either proves the packet
  * path works or times out with the SFR state reported.
  */
-static int exynos9610_dsim_dcs_read(struct exynos9610_dsim *dsim, u8 cmd,
-				    u8 len, u32 *words, unsigned int max_words,
-				    unsigned int *nwords)
+static int __exynos9610_dsim_dcs_read(struct exynos9610_dsim *dsim, u8 cmd,
+				      u8 len, u32 *words,
+				      unsigned int max_words,
+				      unsigned int *nwords)
 {
 	unsigned int timeout, count = 0;
 	u32 intsrc;
@@ -348,6 +349,28 @@ static int exynos9610_dsim_dcs_read(struct exynos9610_dsim *dsim, u8 cmd,
 	*nwords = count;
 
 	return 0;
+}
+
+/*
+ * The read polls INTSRC and the interrupt handler leaves the polled bits
+ * pending, so they must not raise the level-triggered line meanwhile: the CPU
+ * taking it would never leave the handler.
+ */
+static int exynos9610_dsim_dcs_read(struct exynos9610_dsim *dsim, u8 cmd,
+				    u8 len, u32 *words, unsigned int max_words,
+				    unsigned int *nwords)
+{
+	u32 mask = exynos9610_dsim_read(dsim, DSIM_INTMSK);
+	int ret;
+
+	writel(mask | DSIM_INTSRC_POLL, dsim->base + DSIM_INTMSK);
+	ret = __exynos9610_dsim_dcs_read(dsim, cmd, len, words, max_words,
+					 nwords);
+	/* A timed out read leaves its bits behind */
+	writel(DSIM_INTSRC_POLL, dsim->base + DSIM_INTSRC);
+	writel(mask, dsim->base + DSIM_INTMSK);
+
+	return ret;
 }
 
 /*
