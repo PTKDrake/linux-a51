@@ -1087,6 +1087,11 @@
 		status = "okay";
 	};
 
+	vibrator {
+		compatible = "gpio-vibrator";
+		enable-gpios = <&gpg2 5 GPIO_ACTIVE_HIGH>;
+	};
+
 	sound: sound {
 		compatible = "simple-audio-card";
 		simple-audio-card,name = "Galaxy A51";
