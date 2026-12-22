@@ -295,12 +295,14 @@ config MUIC_SM5713
 config CHARGER_SM5713
 	tristate "Silicon Mitus SM5713 charger"
 	depends on I2C
+	depends on IIO
 	select REGMAP_I2C
 	help
 	  Say Y to enable the switch-mode charger found in the Silicon Mitus
 	  SM5713.  It reports cable presence, charging state and health, and
 	  re-arms the charger watchdog so that charging does not stop after
-	  the 90 second hardware timeout.
+	  the 90 second hardware timeout.  It charges only while the battery
+	  thermistor reads a temperature inside the allowed window.
 
 config BATTERY_SM5713
 	tristate "Silicon Mitus SM5713 fuel gauge"

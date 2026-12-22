@@ -569,6 +569,10 @@
 	};
 };
 
+&adc {
+	status = "okay";
+};
+
 /*
  * Internal speaker: TAS2562 smart amplifier on CMGP USI_0 I2C and ABOX
  * UAIF2.  Downstream uses ti,reset-gpio and a number of vendor properties;
@@ -601,6 +605,22 @@
 	charger: charger@49 {
 		compatible = "samsung,sm5713-charger";
 		reg = <0x49>;
+		io-channels = <&adc 1>;
+		io-channel-names = "battery-temp";
+		/*
+		 * ADC reading and temperature in 0.1 degC of the pack's
+		 * thermistor: battery,temp_table_adc and _data of the stock DT.
+		 */
+		siliconmitus,battery-ntc-table =
+			<314 900>, <364 850>, <418 800>, <492 750>,
+			<576 700>, <654 650>, <733 620>, <784 600>,
+			<913 550>, <1043 500>, <1077 490>, <1107 480>,
+			<1141 470>, <1175 460>, <1210 450>, <1244 440>,
+			<1278 430>, <1312 420>, <1346 410>, <1381 400>,
+			<1493 380>, <1608 350>, <1808 300>, <2061 250>,
+			<2309 200>, <2502 150>, <2636 120>, <2725 100>,
+			<2818 80>, <2923 50>, <3112 0>, <3257 (-50)>,
+			<3400 (-100)>, <3515 (-150)>, <3612 (-200)>;
 	};
 
 	muic: muic@25 {

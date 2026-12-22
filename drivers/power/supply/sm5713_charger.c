@@ -16,18 +16,22 @@
  * the pack simply never charges.  The vendor driver re-arms the watchdog on
  * every work cycle while charging, which is what this driver does too.
  *
- * Safe limits are deliberately left alone: the float voltage and the over
- * current protection are the values the boot chain programmed, and the input
- * current limit is not touched at all until cable type detection exists.
+ * Re-arming the watchdog is what keeps the pack charging, so it is only done
+ * while the battery's own thermistor reads a temperature inside the window
+ * Samsung uses.  Without a valid reading there is no charging.  The float
+ * voltage and charge current the boot chain programmed are ceilings here: they
+ * are lowered in the warm and cool ranges and never raised above them.
  */
 
 #include <linux/bitops.h>
 #include <linux/debugfs.h>
 #include <linux/i2c.h>
+#include <linux/iio/consumer.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/power_supply.h>
+#include <linux/property.h>
 #include <linux/regmap.h>
 #include <linux/workqueue.h>
 
@@ -87,6 +91,33 @@
 /* Conservative ceiling: the part allows 3500 mA, but the A51 does not. */
 #define SM5713_CHG_CC_MAX_MA		2000
 
+/* Float voltage codes from 4.05 V up, in 10 mV steps */
+#define SM5713_CHG_FLOAT_CODE(mv)	(((mv) - 4050) / 10 + 6)
+#define SM5713_CHG_FLOAT_MAX_MV		4350
+#define SM5713_CHG_FLOAT_WARM_MV	4150
+
+/*
+ * Battery temperature window, in 0.1 degC, and the charge current in each
+ * range: the battery,* properties of the SM-A515F stock device tree
+ * (temp_high/low_threshold and _recovery, swelling_*).
+ */
+#define SM5713_CHG_T_HOT		500
+#define SM5713_CHG_T_HOT_CLEAR		480
+#define SM5713_CHG_T_WARM		410
+#define SM5713_CHG_T_WARM_CLEAR		390
+#define SM5713_CHG_T_COOL		150
+#define SM5713_CHG_T_COOL_CLEAR		170
+#define SM5713_CHG_T_COLD		50
+#define SM5713_CHG_T_COLD_CLEAR		70
+#define SM5713_CHG_T_FREEZING		0
+#define SM5713_CHG_T_FREEZING_CLEAR	20
+#define SM5713_CHG_CC_WARM_MA		1400
+#define SM5713_CHG_CC_COOL_MA		900
+#define SM5713_CHG_CC_COLD_MA		350
+
+/* Conversions per temperature reading; the extremes are dropped */
+#define SM5713_CHG_NTC_SAMPLES		5
+
 #define SM5713_CHG_LIMIT_SDP		500
 #define SM5713_CHG_LIMIT_CDP		1500
 #define SM5713_CHG_LIMIT_DCP		1800
@@ -113,6 +144,21 @@
 /* Cable type comes from the MUIC's own 1 s poll, so matching it is enough */
 #define SM5713_CHG_CABLE_PERIOD		msecs_to_jiffies(2000)
 
+enum sm5713_chg_zone {
+	SM5713_ZONE_UNKNOWN,	/* no valid reading: no charging */
+	SM5713_ZONE_FREEZING,	/* no charging */
+	SM5713_ZONE_COLD,
+	SM5713_ZONE_COOL,
+	SM5713_ZONE_NORMAL,
+	SM5713_ZONE_WARM,
+	SM5713_ZONE_HOT,	/* no charging */
+};
+
+struct sm5713_ntc_point {
+	u32 adc;
+	s32 temp;
+};
+
 /**
  * struct sm5713_charger - charger state
  * @dev:	device pointer
@@ -133,6 +179,15 @@
  * @health:	cached health
  * @wdt_expired: cached watchdog expiry flag
  * @wdt_recovery_logged: the current expiry was already reported
+ * @suspended:	system sleep: the I2C bus is gone, no work may run
+ * @otg:	the part boosts VBUS for an accessory, nothing to charge from
+ * @ntc_chan:	ADC channel of the battery thermistor
+ * @ntc:	thermistor curve, ascending ADC value, falling temperature
+ * @ntc_points:	number of entries in @ntc
+ * @zone:	temperature range the battery is in
+ * @temp:	last valid battery temperature, 0.1 degC
+ * @cc_max_ma:	charge current ceiling: boot chain value or the user's lower one
+ * @float_code:	float voltage ceiling, CHGCNTL4 encoding
  */
 struct sm5713_charger {
 	struct device *dev;
@@ -153,8 +208,14 @@ struct sm5713_charger {
 	bool wdt_expired;
 	bool wdt_recovery_logged;
 	bool suspended;
-	bool wdtcntl_saved_valid;
-	u32 wdtcntl_saved;
+	bool otg;
+	struct iio_channel *ntc_chan;
+	struct sm5713_ntc_point *ntc;
+	int ntc_points;
+	enum sm5713_chg_zone zone;
+	int temp;
+	unsigned int cc_max_ma;
+	u32 float_code;
 };
 
 static int sm5713_chg_read(struct sm5713_charger *chg, u8 reg, u32 *val)
@@ -251,7 +312,169 @@ static void __sm5713_chg_update_limit(struct sm5713_charger *chg)
 }
 
 /**
- * sm5713_chg_limit_work() - periodically enforce the charge limit
+ * sm5713_chg_read_temp() - battery temperature from its thermistor
+ * @chg:	charger state
+ * @temp:	returned temperature in 0.1 degC
+ *
+ * An open or shorted thermistor reads outside the curve and is an error, not
+ * a temperature.
+ */
+static int sm5713_chg_read_temp(struct sm5713_charger *chg, int *temp)
+{
+	const struct sm5713_ntc_point *p = chg->ntc;
+	int i, ret, raw, min = INT_MAX, max = 0, sum = 0;
+
+	for (i = 0; i < SM5713_CHG_NTC_SAMPLES; i++) {
+		ret = iio_read_channel_raw(chg->ntc_chan, &raw);
+		if (ret < 0)
+			return ret;
+		min = min(min, raw);
+		max = max(max, raw);
+		sum += raw;
+	}
+	raw = (sum - min - max) / (SM5713_CHG_NTC_SAMPLES - 2);
+
+	if (raw < p[0].adc || raw > p[chg->ntc_points - 1].adc)
+		return -ERANGE;
+
+	for (i = 1; i < chg->ntc_points - 1; i++)
+		if (raw <= p[i].adc)
+			break;
+
+	*temp = p[i - 1].temp + (p[i].temp - p[i - 1].temp) *
+		(raw - (int)p[i - 1].adc) / (int)(p[i].adc - p[i - 1].adc);
+
+	return 0;
+}
+
+static enum sm5713_chg_zone sm5713_chg_temp_zone(enum sm5713_chg_zone old,
+						 int temp)
+{
+	bool was_cold = old == SM5713_ZONE_COLD || old == SM5713_ZONE_FREEZING;
+	bool was_warm = old == SM5713_ZONE_WARM || old == SM5713_ZONE_HOT;
+
+	if (temp >= SM5713_CHG_T_HOT ||
+	    (old == SM5713_ZONE_HOT && temp > SM5713_CHG_T_HOT_CLEAR))
+		return SM5713_ZONE_HOT;
+	if (temp <= SM5713_CHG_T_FREEZING ||
+	    (old == SM5713_ZONE_FREEZING && temp < SM5713_CHG_T_FREEZING_CLEAR))
+		return SM5713_ZONE_FREEZING;
+	if (temp >= SM5713_CHG_T_WARM ||
+	    (was_warm && temp > SM5713_CHG_T_WARM_CLEAR))
+		return SM5713_ZONE_WARM;
+	if (temp <= SM5713_CHG_T_COLD ||
+	    (was_cold && temp < SM5713_CHG_T_COLD_CLEAR))
+		return SM5713_ZONE_COLD;
+	if (temp <= SM5713_CHG_T_COOL ||
+	    ((was_cold || old == SM5713_ZONE_COOL) &&
+	     temp < SM5713_CHG_T_COOL_CLEAR))
+		return SM5713_ZONE_COOL;
+
+	return SM5713_ZONE_NORMAL;
+}
+
+static void __sm5713_chg_update_zone(struct sm5713_charger *chg)
+{
+	enum sm5713_chg_zone old = chg->zone;
+	int temp, ret;
+
+	ret = sm5713_chg_read_temp(chg, &temp);
+	if (ret) {
+		chg->zone = SM5713_ZONE_UNKNOWN;
+		if (old != SM5713_ZONE_UNKNOWN)
+			dev_warn(chg->dev,
+				 "no battery temperature (%d), charging stopped\n",
+				 ret);
+		return;
+	}
+
+	chg->temp = temp;
+	chg->zone = sm5713_chg_temp_zone(old, temp);
+	if (chg->zone == old)
+		return;
+	if (chg->zone == SM5713_ZONE_HOT || chg->zone == SM5713_ZONE_FREEZING)
+		dev_warn(chg->dev, "battery at %d.%d degC, charging stopped\n",
+			 temp / 10, abs(temp % 10));
+	else
+		dev_info(chg->dev, "battery at %d.%d degC\n",
+			 temp / 10, abs(temp % 10));
+}
+
+/**
+ * __sm5713_chg_program_limits() - charge current and float voltage for the zone
+ * @chg:	charger state, @chg->lock held
+ *
+ * Return: 0 when the limits are in the part, so that charging may go on.
+ */
+static int __sm5713_chg_program_limits(struct sm5713_charger *chg)
+{
+	unsigned int cc = chg->cc_max_ma;
+	u32 vfloat = chg->float_code;
+	u32 factory;
+	int ret;
+
+	switch (chg->zone) {
+	case SM5713_ZONE_COLD:
+		cc = min(cc, SM5713_CHG_CC_COLD_MA);
+		break;
+	case SM5713_ZONE_COOL:
+		cc = min(cc, SM5713_CHG_CC_COOL_MA);
+		break;
+	case SM5713_ZONE_WARM:
+		cc = min(cc, SM5713_CHG_CC_WARM_MA);
+		vfloat = min(vfloat, SM5713_CHG_FLOAT_CODE(SM5713_CHG_FLOAT_WARM_MV));
+		break;
+	case SM5713_ZONE_NORMAL:
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	/* A part in factory mode ignores its limits */
+	ret = sm5713_chg_read(chg, SM5713_CHG_FACTORY1, &factory);
+	if (ret)
+		return ret;
+	if (factory & SM5713_CHG_FACTORY1_IN_FACTORY)
+		return -EOPNOTSUPP;
+
+	ret = sm5713_chg_update_bits(chg, SM5713_CHG_CHGCNTL2,
+				     SM5713_CHG_CHGCNTL2_MASK,
+				     (cc - SM5713_CHG_CC_MIN_MA) /
+				     SM5713_CHG_CC_STEP_MA);
+	if (ret)
+		return ret;
+
+	return sm5713_chg_update_bits(chg, SM5713_CHG_CHGCNTL4,
+				      SM5713_CHG_CHGCNTL4_VMASK, vfloat);
+}
+
+/**
+ * __sm5713_chg_apply() - open or close the charge path
+ * @chg:	charger state, @chg->lock held
+ *
+ * Decides from scratch every time and writes the result every time, so a
+ * decision cannot get lost between the two works that call this.
+ *
+ * Return: true when charging is allowed.
+ */
+static bool __sm5713_chg_apply(struct sm5713_charger *chg)
+{
+	bool allow;
+
+	__sm5713_chg_update_limit(chg);
+	__sm5713_chg_update_zone(chg);
+
+	allow = !chg->limit_active && !__sm5713_chg_program_limits(chg);
+	if (sm5713_chg_update_bits(chg, SM5713_CHG_CNTL1,
+				   SM5713_CHG_CNTL1_ENQ4FET,
+				   allow ? SM5713_CHG_CNTL1_ENQ4FET : 0))
+		return false;
+
+	return allow;
+}
+
+/**
+ * sm5713_chg_limit_work() - enforce charge limit and temperature window
  * @work:	delayed work
  */
 static void sm5713_chg_limit_work(struct work_struct *work)
@@ -259,16 +482,10 @@ static void sm5713_chg_limit_work(struct work_struct *work)
 	struct sm5713_charger *chg =
 		container_of(to_delayed_work(work), struct sm5713_charger,
 			     limit_work);
-	bool was_active;
 
 	mutex_lock(&chg->lock);
-	was_active = chg->limit_active;
-	__sm5713_chg_update_limit(chg);
-	if (chg->limit_active != was_active && chg->vbus)
-		sm5713_chg_update_bits(chg, SM5713_CHG_CNTL1,
-				       SM5713_CHG_CNTL1_ENQ4FET,
-				       chg->limit_active ? 0 :
-				       SM5713_CHG_CNTL1_ENQ4FET);
+	if (!chg->otg)
+		__sm5713_chg_apply(chg);
 	mutex_unlock(&chg->lock);
 
 	if (!chg->suspended)
@@ -281,72 +498,61 @@ static void sm5713_chg_limit_work(struct work_struct *work)
  * @chg: charger state
  *
  * Charging stops once the charger watchdog lapses, so re-arm it whenever VBUS
- * is present.  The charge path itself is enabled here too, because a charger
- * that was never enabled will not start just because the watchdog is fed.
+ * is present and the battery may be charged.  Not re-arming it otherwise makes
+ * the part itself the second way charging stops.
  */
 static void sm5713_chg_kick_watchdog(struct sm5713_charger *chg)
 {
 	mutex_lock(&chg->lock);
 
-	if (sm5713_chg_refresh(chg))
+	if (chg->otg || sm5713_chg_refresh(chg))
 		goto out;
 
-	__sm5713_chg_update_limit(chg);
+	if (!__sm5713_chg_apply(chg) || !chg->vbus)
+		goto out;
 
-	if (chg->vbus && !chg->limit_active) {
-		/*
-		 * A charger whose watchdog fired has usually fallen out of the
-		 * charging mode as well.  Put the mode back before feeding the
-		 * watchdog, otherwise the kick only re-arms a stopped charger.
-		 */
-		if (chg->wdt_expired) {
-			if (!chg->wdt_recovery_logged) {
-				dev_warn(chg->dev,
-					 "charger watchdog expired, re-entering charging mode\n");
-				chg->wdt_recovery_logged = true;
-			}
-			sm5713_chg_update_bits(chg, SM5713_CHG_CNTL2,
-					       SM5713_CHG_CNTL2_MODE_MASK,
-					       SM5713_CHG_OP_MODE_CHG_VBUS);
+	/*
+	 * A charger whose watchdog fired has usually fallen out of the charging
+	 * mode as well.  Put the mode back before feeding the watchdog,
+	 * otherwise the kick only re-arms a stopped charger.
+	 */
+	if (chg->wdt_expired) {
+		if (!chg->wdt_recovery_logged) {
+			dev_warn(chg->dev,
+				 "charger watchdog expired, re-entering charging mode\n");
+			chg->wdt_recovery_logged = true;
 		}
-		sm5713_chg_update_bits(chg, SM5713_CHG_CNTL1,
-				       SM5713_CHG_CNTL1_ENQ4FET,
-				       SM5713_CHG_CNTL1_ENQ4FET);
-		sm5713_chg_update_bits(chg, SM5713_CHG_WDTCNTL,
-				       SM5713_CHG_WDTCNTL_RESET,
-				       SM5713_CHG_WDTCNTL_RESET);
+		sm5713_chg_update_bits(chg, SM5713_CHG_CNTL2,
+				       SM5713_CHG_CNTL2_MODE_MASK,
+				       SM5713_CHG_OP_MODE_CHG_VBUS);
 	}
-
+	sm5713_chg_update_bits(chg, SM5713_CHG_WDTCNTL,
+			       SM5713_CHG_WDTCNTL_RESET |
+			       SM5713_CHG_WDTCNTL_EN,
+			       SM5713_CHG_WDTCNTL_RESET |
+			       SM5713_CHG_WDTCNTL_EN);
 out:
 	mutex_unlock(&chg->lock);
 }
 
 /**
- * sm5713_chg_set_cc_current() - program the constant charge current
- * @chg:	charger state
+ * sm5713_chg_set_cc_current() - set the constant charge current ceiling
+ * @chg:	charger state, @chg->lock held
  * @mA:		requested current, clamped to the safe range
+ *
+ * The temperature window may keep the programmed current below this.
  *
  * Return: 0 on success, -errno otherwise.
  */
 static int sm5713_chg_set_cc_current(struct sm5713_charger *chg, unsigned int mA)
 {
-	u32 factory;
-	u32 code;
+	if (chg->zone == SM5713_ZONE_UNKNOWN)
+		return -EAGAIN;
 
-	mA = clamp(mA, SM5713_CHG_CC_MIN_MA, SM5713_CHG_CC_MAX_MA);
-	code = (mA - SM5713_CHG_CC_MIN_MA) / SM5713_CHG_CC_STEP_MA;
-
-	if (sm5713_chg_read(chg, SM5713_CHG_FACTORY1, &factory))
-		return -EIO;
-	if (factory & SM5713_CHG_FACTORY1_IN_FACTORY)
-		return -EOPNOTSUPP;
-
-	sm5713_chg_update_bits(chg, SM5713_CHG_CHGCNTL2,
-			       SM5713_CHG_CHGCNTL2_MASK,
-			       code & SM5713_CHG_CHGCNTL2_MASK);
-
-	dev_info(chg->dev, "constant charge current %u mA (CHGCNTL2 %#04x)\n",
-		 SM5713_CHG_CC_MIN_MA + code * SM5713_CHG_CC_STEP_MA, code);
+	chg->cc_max_ma = clamp(mA, SM5713_CHG_CC_MIN_MA, SM5713_CHG_CC_MAX_MA);
+	__sm5713_chg_apply(chg);
+	dev_info(chg->dev, "constant charge current up to %u mA\n",
+		 chg->cc_max_ma);
 
 	return 0;
 }
@@ -536,6 +742,9 @@ static int sm5713_chg_set_otg_boost(struct sm5713_charger *chg, bool on)
 					     SM5713_CHG_OP_MODE_CHG_VBUS);
 	}
 
+	if (!ret)
+		chg->otg = on;
+
 	mutex_unlock(&chg->lock);
 
 	if (!ret && !on)
@@ -631,8 +840,18 @@ static int sm5713_chg_get_property(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_HEALTH:
 		if (chg->wdt_expired)
 			val->intval = POWER_SUPPLY_HEALTH_WATCHDOG_TIMER_EXPIRE;
+		else if (chg->zone == SM5713_ZONE_HOT)
+			val->intval = POWER_SUPPLY_HEALTH_OVERHEAT;
+		else if (chg->zone == SM5713_ZONE_FREEZING)
+			val->intval = POWER_SUPPLY_HEALTH_COLD;
 		else
 			val->intval = chg->health;
+		break;
+	case POWER_SUPPLY_PROP_TEMP:
+		if (chg->zone == SM5713_ZONE_UNKNOWN)
+			ret = -ENODATA;
+		else
+			val->intval = chg->temp;
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_TYPE:
 		val->intval = chg->charging ?
@@ -644,6 +863,8 @@ static int sm5713_chg_get_property(struct power_supply *psy,
 		break;
 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT:
 		ret = sm5713_chg_get_cc_current(chg, &val->intval);
+		if (!ret)
+			val->intval *= 1000;
 		break;
 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE:
 		ret = sm5713_chg_get_cc_voltage(chg, &val->intval);
@@ -686,14 +907,9 @@ static int sm5713_chg_set_property(struct power_supply *psy,
 			break;
 		}
 		chg->end_threshold = val->intval;
-		__sm5713_chg_update_limit(chg);
 		/* Apply the new decision now rather than at the next kick. */
-		if (chg->vbus) {
-			sm5713_chg_update_bits(chg, SM5713_CHG_CNTL1,
-					       SM5713_CHG_CNTL1_ENQ4FET,
-					       chg->limit_active ? 0 :
-					       SM5713_CHG_CNTL1_ENQ4FET);
-		}
+		if (!chg->otg)
+			__sm5713_chg_apply(chg);
 		dev_info(chg->dev, "charge limit %u%% (%s)\n",
 			 chg->end_threshold,
 			 chg->limit_active ? "inhibit" : "allow");
@@ -726,6 +942,7 @@ static enum power_supply_property sm5713_chg_props[] = {
 	POWER_SUPPLY_PROP_PRESENT,
 	POWER_SUPPLY_PROP_ONLINE,
 	POWER_SUPPLY_PROP_HEALTH,
+	POWER_SUPPLY_PROP_TEMP,
 	POWER_SUPPLY_PROP_CHARGE_TYPE,
 	POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT,
 	POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT,
@@ -748,6 +965,59 @@ static const struct regmap_config sm5713_chg_regmap_config = {
 	.val_bits	= 8,
 	.max_register	= SM5713_CHG_DEVICEID,
 };
+
+static int sm5713_chg_parse_ntc(struct sm5713_charger *chg)
+{
+	const char *prop = "siliconmitus,battery-ntc-table";
+	int i, n;
+
+	chg->ntc_chan = devm_iio_channel_get(chg->dev, "battery-temp");
+	if (IS_ERR(chg->ntc_chan))
+		return dev_err_probe(chg->dev, PTR_ERR(chg->ntc_chan),
+				     "no battery thermistor channel\n");
+
+	n = device_property_count_u32(chg->dev, prop);
+	if (n < 4 || n % 2)
+		return dev_err_probe(chg->dev, -EINVAL, "bad %s\n", prop);
+
+	chg->ntc = devm_kcalloc(chg->dev, n / 2, sizeof(*chg->ntc), GFP_KERNEL);
+	if (!chg->ntc)
+		return -ENOMEM;
+	chg->ntc_points = n / 2;
+
+	/* <adc temp> pairs, the layout of struct sm5713_ntc_point */
+	n = device_property_read_u32_array(chg->dev, prop, (u32 *)chg->ntc, n);
+	if (n)
+		return n;
+
+	for (i = 1; i < chg->ntc_points; i++)
+		if (chg->ntc[i].adc <= chg->ntc[i - 1].adc ||
+		    chg->ntc[i].temp >= chg->ntc[i - 1].temp)
+			return dev_err_probe(chg->dev, -EINVAL,
+					     "%s is not monotonic\n", prop);
+
+	return 0;
+}
+
+/* What the boot chain programmed is the most this driver will ever use. */
+static int sm5713_chg_read_ceilings(struct sm5713_charger *chg)
+{
+	int mA, ret;
+	u32 val;
+
+	ret = sm5713_chg_get_cc_current(chg, &mA);
+	if (ret)
+		return ret;
+	chg->cc_max_ma = min(mA, SM5713_CHG_CC_MAX_MA);
+
+	ret = sm5713_chg_read(chg, SM5713_CHG_CHGCNTL4, &val);
+	if (ret)
+		return ret;
+	chg->float_code = min(val & SM5713_CHG_CHGCNTL4_VMASK,
+			      SM5713_CHG_FLOAT_CODE(SM5713_CHG_FLOAT_MAX_MV));
+
+	return 0;
+}
 
 static int sm5713_chg_probe(struct i2c_client *client)
 {
@@ -776,6 +1046,15 @@ static int sm5713_chg_probe(struct i2c_client *client)
 		return dev_err_probe(&client->dev, ret,
 				     "Failed to read device ID\n");
 
+	/* Without these the driver stays away and the charger watchdog lapses */
+	ret = sm5713_chg_parse_ntc(chg);
+	if (ret)
+		return ret;
+	ret = sm5713_chg_read_ceilings(chg);
+	if (ret)
+		return dev_err_probe(&client->dev, ret,
+				     "Failed to read the charge limits\n");
+
 	dev_info(&client->dev, "SM5713 charger, device ID %#04x\n", id);
 
 	psy_cfg.drv_data = chg;
@@ -802,36 +1081,18 @@ static int sm5713_chg_probe(struct i2c_client *client)
 }
 
 /*
- * System sleep.  In s2idle the kernel keeps running, so these delayed works keep
- * firing - but the I2C adapter has been suspended and every transfer warns and
- * fails.  Worse for charging than for the log: the charger's own watchdog stops
- * charging if it is not re-armed (WDTCNTL[6]) and the vendor programs it for
- * 90 s, so a suspend longer than that would silently end charging.
- *
- * The bus cannot be used, so the watchdog is switched off for the duration
- * instead (WDTCNTL[0]; the vendor's WDTCNTL layout is timer index in [2:1],
- * enable in bit 0, kick in bit 6).  The value found at suspend is put back on
- * resume, so whatever the boot chain or another agent programmed survives, and
- * the first kick after resume re-arms the timer anyway.
+ * System sleep.  The I2C adapter is suspended, so nobody can watch the battery
+ * temperature.  The charger's own watchdog is left armed on purpose: it ends
+ * charging within 90 s, and the first kick after resume starts it again.
  */
 static int sm5713_chg_suspend(struct device *dev)
 {
 	struct sm5713_charger *chg = dev_get_drvdata(dev);
-	u32 val;
 
 	chg->suspended = true;
 	cancel_delayed_work_sync(&chg->wdt_work);
 	cancel_delayed_work_sync(&chg->cable_work);
 	cancel_delayed_work_sync(&chg->limit_work);
-
-	mutex_lock(&chg->lock);
-	if (!sm5713_chg_read(chg, SM5713_CHG_WDTCNTL, &val)) {
-		chg->wdtcntl_saved = val;
-		chg->wdtcntl_saved_valid = true;
-		sm5713_chg_update_bits(chg, SM5713_CHG_WDTCNTL,
-				       SM5713_CHG_WDTCNTL_EN, 0);
-	}
-	mutex_unlock(&chg->lock);
 
 	return 0;
 }
@@ -841,18 +1102,7 @@ static int sm5713_chg_resume(struct device *dev)
 	struct sm5713_charger *chg = dev_get_drvdata(dev);
 
 	chg->suspended = false;
-
-	mutex_lock(&chg->lock);
-	if (chg->wdtcntl_saved_valid) {
-		sm5713_chg_update_bits(chg, SM5713_CHG_WDTCNTL,
-				       SM5713_CHG_WDTCNTL_EN,
-				       chg->wdtcntl_saved &
-				       SM5713_CHG_WDTCNTL_EN);
-		chg->wdtcntl_saved_valid = false;
-	}
-	mutex_unlock(&chg->lock);
-
-	schedule_delayed_work(&chg->wdt_work, SM5713_CHG_WDT_PERIOD);
+	schedule_delayed_work(&chg->wdt_work, 0);
 	schedule_delayed_work(&chg->limit_work, SM5713_CHG_CABLE_PERIOD);
 
 	return 0;
