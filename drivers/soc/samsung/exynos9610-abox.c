@@ -56,6 +56,9 @@
 #define ABOX_FW_PHYS			0x80000000
 
 #define ABOX_PMU_BASE			0x11860000
+#define ABOX_PMU_CLKOUT0		0x0a00
+#define ABOX_PMU_CLKOUT_SEL		GENMASK(13, 8)
+#define ABOX_PMU_CLKOUT_ENABLE		BIT(0)
 #define ABOX_CPU_CONFIGURATION		0x2520
 #define ABOX_CPU_STATUS			0x2524
 #define ABOX_CPU_OPTION			0x2528
@@ -89,10 +92,18 @@
 #define ABOX_SET_TYPE			0x60
 #define ABOX_MODE_NORMAL		0
 #define ABOX_TYPE_SPEAKER		1
+#define ABOX_TYPE_HEADSET		2
 
-/* Internal speaker path: RDMA2 -> SPUS chain 2 -> SIFS0 -> UAIF2. */
+/*
+ * Playback path: RDMA2 -> SPUS chain 2 -> SIFS0 -> UAIF2 for the speaker
+ * amplifier or UAIF0 for the codec.  Both use the one DMA channel, so only one
+ * of them plays at a time.
+ */
 #define ABOX_PCM_RDMA			2
-#define ABOX_UAIF_ID			2
+#define ABOX_UAIF_CODEC			0
+#define ABOX_UAIF_SPEAKER		2
+/* ASoC replaces a DAI id of 0 by the index, so keep it one above the UAIF. */
+#define ABOX_DAI_ID(uaif)		((uaif) + 1)
 
 #define PCM_PLTDAI_OPEN			11
 #define PCM_PLTDAI_CLOSE		12
@@ -107,6 +118,8 @@
 
 /* ABOX SFR */
 #define ABOX_ROUTE_CTRL0		0x0040
+#define ABOX_ROUTE_UAIF_SPK(id)		(GENMASK(3, 0) << ((id) * 4))
+#define ABOX_ROUTE_SIFS0(id)		(1 << ((id) * 4))
 #define ABOX_SPUS_CTRL0			0x0200
 #define ABOX_SPUS_CTRL1			0x0204
 #define ABOX_SPUS_MIXP_FORMAT		GENMASK(4, 0)
@@ -145,16 +158,15 @@
 #define AUD_MUX_BUS			0x1000
 #define AUD_MUX_CPU			0x1004
 #define AUD_MUX_CPU_HCH		0x1008
-#define AUD_MUX_UAIF2			0x1018
+#define AUD_MUX_UAIF(id)		(0x1010 + (id) * 4)
 #define AUD_DIV_AUDIF			0x1800
-#define AUD_DIV_UAIF2			0x182c
-#define AUD_QCH_S_BCLK2			0x3020
-#define TOP_CLKOUT_CON0			0x0a00
+#define AUD_DIV_UAIF(id)		(0x1824 + (id) * 4)
+#define AUD_QCH_S_BCLK(id)		(0x3018 + (id) * 4)
 #define AUD_DIV_BUS			0x1808
 #define AUD_DIV_CPU			0x180c
 #define AUD_DIV_CPU_ACLK		0x1810
 #define AUD_DIV_CPU_PCLKDBG		0x1814
-#define AUD_GATE_BCLK_UAIF2		0x2008
+#define AUD_GATE_BCLK_UAIF(id)		(0x2000 + (id) * 4)
 #define AUD_GATE_DISPAUD_OSCCLK		0x201c
 #define AUD_GATE_ABOX_ACLK		0x2020
 #define AUD_GATE_CCLK_ASB		0x202c
@@ -553,31 +565,32 @@ static int abox_config_send(struct exynos9610_abox *abox, u32 msgtype,
 	return abox_send_ipc(abox, &msg);
 }
 
-static void abox_audio_power_on(struct exynos9610_abox *abox)
+static void abox_audio_power_on(struct exynos9610_abox *abox, unsigned int uaif)
 {
 	u32 val;
 
-	/* XCLKOUT0: 26 MHz TCXO, enabled on gpq0-1. */
-	val = readl(abox->top + TOP_CLKOUT_CON0);
-	val &= ~GENMASK(13, 8);
-	val |= BIT(0);
-	writel(val, abox->top + TOP_CLKOUT_CON0);
+	/* XCLKOUT0: 26 MHz TCXO on gpq0-1, the RT5665's MCLK. */
+	val = readl(abox->pmu + ABOX_PMU_CLKOUT0);
+	val &= ~ABOX_PMU_CLKOUT_SEL;
+	val |= ABOX_PMU_CLKOUT_ENABLE;
+	writel(val, abox->pmu + ABOX_PMU_CLKOUT0);
 
-	/* UAIF2 BCLK comes from AUDIF (24.576 MHz), /16 = 1.536 MHz. */
-	abox_set_mux(abox->cmu, AUD_MUX_UAIF2, 0);
-	abox_set_div(abox->cmu, AUD_DIV_UAIF2, 16, 9);
-	abox_gate(abox->cmu, AUD_GATE_BCLK_UAIF2);
-	writel(readl(abox->cmu + AUD_QCH_S_BCLK2) | BIT(0),
-	       abox->cmu + AUD_QCH_S_BCLK2);
+	/* The UAIF's BCLK comes from AUDIF (24.576 MHz), /16 = 1.536 MHz. */
+	abox_set_mux(abox->cmu, AUD_MUX_UAIF(uaif), 0);
+	abox_set_div(abox->cmu, AUD_DIV_UAIF(uaif), 16, 9);
+	abox_gate(abox->cmu, AUD_GATE_BCLK_UAIF(uaif));
+	writel(readl(abox->cmu + AUD_QCH_S_BCLK(uaif)) | BIT(0),
+	       abox->cmu + AUD_QCH_S_BCLK(uaif));
 
 	/*
-	 * Speaker playback: RDMA2 -> SPUS chain 2 (OUT2=SIFS0, IN2=RDMA)
-	 * -> SIFS0 -> UAIF2, no ASRC.  Clear the old UAIF0 field as well so a
-	 * stale headphone route cannot keep both interfaces active.
+	 * RDMA2 -> SPUS chain 2 (OUT2=SIFS0, IN2=RDMA) -> SIFS0 -> UAIF, no
+	 * ASRC.  Clear the other UAIF's field so that a stale route cannot
+	 * keep both interfaces active.
 	 */
 	writel((readl(abox->sfr + ABOX_ROUTE_CTRL0) &
-		~(GENMASK(3, 0) | GENMASK(11, 8))) | (1 << 8),
-	       abox->sfr + ABOX_ROUTE_CTRL0);
+		~(ABOX_ROUTE_UAIF_SPK(ABOX_UAIF_CODEC) |
+		  ABOX_ROUTE_UAIF_SPK(ABOX_UAIF_SPEAKER))) |
+	       ABOX_ROUTE_SIFS0(uaif), abox->sfr + ABOX_ROUTE_CTRL0);
 	writel((readl(abox->sfr + ABOX_SPUS_CTRL0) &
 		~(GENMASK(3, 0) | GENMASK(11, 8))) | (2 << 8),
 	       abox->sfr + ABOX_SPUS_CTRL0);
@@ -601,10 +614,21 @@ static const struct snd_pcm_hardware abox_pcm_hardware = {
 	.periods_max = 32,
 };
 
+static unsigned int abox_dai_uaif(struct snd_soc_dai *dai)
+{
+	return dai->id - ABOX_DAI_ID(0);
+}
+
+static unsigned int abox_substream_uaif(struct snd_pcm_substream *substream)
+{
+	return abox_dai_uaif(snd_soc_rtd_to_cpu(snd_soc_substream_to_rtd(substream), 0));
+}
+
 static int abox_pcm_open(struct snd_soc_component *component,
 			 struct snd_pcm_substream *substream)
 {
 	struct exynos9610_abox *abox = snd_soc_component_get_drvdata(component);
+	unsigned int uaif = abox_substream_uaif(substream);
 	unsigned long flags;
 	int ret;
 
@@ -624,12 +648,14 @@ static int abox_pcm_open(struct snd_soc_component *component,
 	snd_soc_set_runtime_hwparams(substream, &abox_pcm_hardware);
 	WRITE_ONCE(abox->pcm_running, false);
 	WRITE_ONCE(abox->pcm_ack_enabled, false);
-	abox_audio_power_on(abox);
+	abox_audio_power_on(abox, uaif);
 
 	ret = abox_config_send(abox, ABOX_SET_MODE, ABOX_MODE_NORMAL);
 	if (ret)
 		goto err;
-	ret = abox_config_send(abox, ABOX_SET_TYPE, ABOX_TYPE_SPEAKER);
+	ret = abox_config_send(abox, ABOX_SET_TYPE,
+			       uaif == ABOX_UAIF_SPEAKER ? ABOX_TYPE_SPEAKER :
+							   ABOX_TYPE_HEADSET);
 	if (ret)
 		goto err;
 	ret = abox_pcm_send(abox, PCM_PLTDAI_OPEN, 0, 0, 0, 0);
@@ -637,7 +663,7 @@ static int abox_pcm_open(struct snd_soc_component *component,
 		goto err;
 
 	/* The firmware may have reset the route registers while opening. */
-	abox_audio_power_on(abox);
+	abox_audio_power_on(abox, uaif);
 	return 0;
 
 err:
@@ -806,6 +832,7 @@ static int abox_pcm_trigger(struct snd_soc_component *component,
 			    struct snd_pcm_substream *substream, int cmd)
 {
 	struct exynos9610_abox *abox = snd_soc_component_get_drvdata(component);
+	unsigned int uaif = abox_substream_uaif(substream);
 	bool start;
 	u32 ctrl0;
 	int ret;
@@ -833,9 +860,9 @@ static int abox_pcm_trigger(struct snd_soc_component *component,
 	 * when the amplifier is muted: it tears if BCLK stops under it.
 	 */
 	if (start) {
-		ctrl0 = readl(abox->sfr + ABOX_UAIF_CTRL0(ABOX_UAIF_ID));
+		ctrl0 = readl(abox->sfr + ABOX_UAIF_CTRL0(uaif));
 		writel(ctrl0 | ABOX_UAIF_SPK_ENABLE,
-		       abox->sfr + ABOX_UAIF_CTRL0(ABOX_UAIF_ID));
+		       abox->sfr + ABOX_UAIF_CTRL0(uaif));
 	}
 
 	if (start) {
@@ -918,6 +945,7 @@ static int abox_pcm_construct(struct snd_soc_component *component,
 static int abox_uaif_set_fmt(struct snd_soc_dai *dai, unsigned int fmt)
 {
 	struct exynos9610_abox *abox = snd_soc_component_get_drvdata(dai->component);
+	unsigned int uaif = abox_dai_uaif(dai);
 	u32 ctrl0;
 
 	if ((fmt & SND_SOC_DAIFMT_FORMAT_MASK) != SND_SOC_DAIFMT_I2S) {
@@ -936,9 +964,9 @@ static int abox_uaif_set_fmt(struct snd_soc_dai *dai, unsigned int fmt)
 		return -EINVAL;
 	}
 
-	ctrl0 = readl(abox->sfr + ABOX_UAIF_CTRL0(ABOX_UAIF_ID));
+	ctrl0 = readl(abox->sfr + ABOX_UAIF_CTRL0(uaif));
 	ctrl0 |= ABOX_UAIF_MODE_MASTER;
-	writel(ctrl0, abox->sfr + ABOX_UAIF_CTRL0(ABOX_UAIF_ID));
+	writel(ctrl0, abox->sfr + ABOX_UAIF_CTRL0(uaif));
 	return 0;
 }
 
@@ -949,6 +977,7 @@ static int abox_uaif_hw_params(struct snd_pcm_substream *substream,
 	struct exynos9610_abox *abox = snd_soc_component_get_drvdata(dai->component);
 	unsigned int width = params_width(params);
 	unsigned int channels = params_channels(params);
+	unsigned int uaif = abox_dai_uaif(dai);
 	u32 valid, format, ctrl1;
 
 	if (width != 16 || channels != 2)
@@ -963,13 +992,13 @@ static int abox_uaif_hw_params(struct snd_pcm_substream *substream,
 		(valid << 6) |
 		valid;
 
-	writel(ctrl1, abox->sfr + ABOX_UAIF_CTRL1(ABOX_UAIF_ID));
+	writel(ctrl1, abox->sfr + ABOX_UAIF_CTRL1(uaif));
 
 	/* SIFS0 is the mixer's output: silent until it knows the format. */
 	writel((readl(abox->sfr + ABOX_SPUS_CTRL1) & ~ABOX_SPUS_MIXP_FORMAT) |
 	       format, abox->sfr + ABOX_SPUS_CTRL1);
-	dev_info(abox->dev, "UAIF2 hw_params: %u Hz, %u ch, %u bit, CTRL1=%#x\n",
-		 params_rate(params), channels, width, ctrl1);
+	dev_info(abox->dev, "UAIF%u hw_params: %u Hz, %u ch, %u bit, CTRL1=%#x\n",
+		 uaif, params_rate(params), channels, width, ctrl1);
 	return 0;
 }
 
@@ -977,10 +1006,11 @@ static void abox_uaif_shutdown(struct snd_pcm_substream *substream,
 			       struct snd_soc_dai *dai)
 {
 	struct exynos9610_abox *abox = snd_soc_component_get_drvdata(dai->component);
-	u32 ctrl0 = readl(abox->sfr + ABOX_UAIF_CTRL0(ABOX_UAIF_ID));
+	unsigned int uaif = abox_dai_uaif(dai);
+	u32 ctrl0 = readl(abox->sfr + ABOX_UAIF_CTRL0(uaif));
 
 	writel(ctrl0 & ~ABOX_UAIF_SPK_ENABLE,
-	       abox->sfr + ABOX_UAIF_CTRL0(ABOX_UAIF_ID));
+	       abox->sfr + ABOX_UAIF_CTRL0(uaif));
 }
 
 static const struct snd_soc_dai_ops abox_uaif_dai_ops = {
@@ -989,18 +1019,26 @@ static const struct snd_soc_dai_ops abox_uaif_dai_ops = {
 	.hw_params = abox_uaif_hw_params,
 };
 
-static struct snd_soc_dai_driver abox_uaif_dai = {
-	.name = "abox-uaif2",
-	.playback = {
-		.stream_name = "UAIF2 Playback",
-		.channels_min = 2,
-		.channels_max = 2,
-		.rates = SNDRV_PCM_RATE_48000,
-		.rate_min = 48000,
-		.rate_max = 48000,
-		.formats = SNDRV_PCM_FMTBIT_S16_LE,
-	},
-	.ops = &abox_uaif_dai_ops,
+#define ABOX_UAIF_DAI(uaif)					\
+	{							\
+		.name = "abox-uaif" #uaif,			\
+		.id = ABOX_DAI_ID(uaif),			\
+		.playback = {					\
+			.stream_name = "UAIF" #uaif " Playback", \
+			.channels_min = 2,			\
+			.channels_max = 2,			\
+			.rates = SNDRV_PCM_RATE_48000,		\
+			.rate_min = 48000,			\
+			.rate_max = 48000,			\
+			.formats = SNDRV_PCM_FMTBIT_S16_LE,	\
+		},						\
+		.ops = &abox_uaif_dai_ops,			\
+	}
+
+/* The order is the device tree's: <&abox 0> speaker, <&abox 1> codec. */
+static struct snd_soc_dai_driver abox_uaif_dais[] = {
+	ABOX_UAIF_DAI(2),
+	ABOX_UAIF_DAI(0),
 };
 
 static const struct snd_soc_component_driver abox_component = {
@@ -1384,7 +1422,7 @@ static int exynos9610_abox_probe(struct platform_device *pdev)
 		goto err_put;
 
 	abox_setup_rates(abox);
-	abox_audio_power_on(abox);
+	abox_audio_power_on(abox, ABOX_UAIF_SPEAKER);
 
 	version = readl(abox->sfr + ABOX_VERSION);
 	dev_info(&pdev->dev, "ABOX version %#08x\n", version);
@@ -1430,7 +1468,8 @@ static int exynos9610_abox_probe(struct platform_device *pdev)
 	}
 
 	ret = devm_snd_soc_register_component(&pdev->dev, &abox_component,
-					      &abox_uaif_dai, 1);
+					      abox_uaif_dais,
+					      ARRAY_SIZE(abox_uaif_dais));
 	if (ret) {
 		dev_err(&pdev->dev, "cannot register ASoC component: %d\n", ret);
 		goto err_put;
