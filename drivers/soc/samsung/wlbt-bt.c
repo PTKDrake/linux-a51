@@ -258,7 +258,6 @@ static_assert(sizeof(struct bsmhcp_protocol) == 0x165c0);
 	((BSMHCP_ACL_BUFFER_SIZE | BSMHCP_CMD_EVT_BUFFER_SIZE | \
 	  (BT_OFF(acl_tx_buffer) << 15)) ^ sizeof(struct bsmhcp_protocol))
 
-#define BSMHCP_DEFAULT_BT_ADDR	0x001122334455ULL
 
 /* Zero means: read the address from bt_addr_file, then fall back. */
 static u64 bt_addr;
@@ -707,9 +706,9 @@ static void wlbt_bt_load_addr(struct wlbt_bt *bt)
 	}
 
 	if (!bt->addr) {
-		bt->addr = BSMHCP_DEFAULT_BT_ADDR;
-		dev_warn(w->dev, "Bluetooth address file unavailable, using %012llx\n",
-			 bt->addr);
+		/* the neighbour of the Wi-Fi address, never one for all phones */
+		bt->addr = ether_addr_to_u64(w->mac) ^ 1;
+		dev_info(w->dev, "no Bluetooth address file, using one next to the Wi-Fi address\n");
 	}
 }
 
