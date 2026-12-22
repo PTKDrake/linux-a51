@@ -195,11 +195,11 @@ static int ea8076_power_on(struct ea8076 *ctx)
 	usleep_range(10000, 11000);
 
 	if (ctx->reset_gpio) {
-		/* Already deasserted for 1 ms, then the reset pulse */
+		/* The vendor driver's reset pulse */
 		gpiod_set_value_cansleep(ctx->reset_gpio, 0);
-		usleep_range(1000, 2000);
+		usleep_range(5000, 6000);
 		gpiod_set_value_cansleep(ctx->reset_gpio, 1);
-		usleep_range(1000, 2000);
+		usleep_range(5000, 6000);
 		gpiod_set_value_cansleep(ctx->reset_gpio, 0);
 		usleep_range(10000, 11000);
 	}
@@ -406,9 +406,9 @@ static int ea8076_probe(struct mipi_dsi_device *dsi)
 
 	/*
 	 * The boot loader hands the panel over running, on a link whose HS clock
-	 * never stops.  A panel that is reset under a running HS clock does not
-	 * lock onto it again: it stays dark and sends no tearing effect.  So look
-	 * at the reset line before driving it, and leave a live panel alone.
+	 * never stops.  A panel that is reset under a running HS clock misses the
+	 * sleep out command: it stays dark and sends no tearing effect.  So look at
+	 * the reset line before driving it, and leave a live panel alone.
 	 */
 	ctx->reset_gpio = devm_gpiod_get_optional(dev, "reset", GPIOD_ASIS);
 	if (IS_ERR(ctx->reset_gpio))

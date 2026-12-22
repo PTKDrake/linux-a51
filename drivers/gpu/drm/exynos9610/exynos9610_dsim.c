@@ -633,19 +633,30 @@ static int exynos9610_dsim_link_start(struct exynos9610_dsim *dsim)
 	/* Frame configuration: resolution, porches, TE timing, shadow mode */
 	exynos9610_dsim_restore_config(dsim);
 
-	/* Start: HS clock on and wait for the clock lane to become ready */
+	/* The HS clock waits for the first packet, see exynos9610_dsim_hs_start() */
+	writel(~0, dsim->base + DSIM_INTSRC);
+
+	return 0;
+}
+
+/*
+ * HS clock on, and wait for the clock lane to become ready.  Not part of
+ * exynos9610_dsim_link_start(): the panel is reset after the link is up, and
+ * one that comes out of reset under a running HS clock misses its first
+ * command, sleep out.  The vendor driver also starts the clock after the reset.
+ */
+static int exynos9610_dsim_hs_start(struct exynos9610_dsim *dsim)
+{
+	if (exynos9610_dsim_read(dsim, DSIM_CLK_CTRL) &
+	    DSIM_CLK_CTRL_TX_REQUEST_HSCLK)
+		return 0;
+
 	exynos9610_dsim_update(dsim, DSIM_CLK_CTRL,
 			       DSIM_CLK_CTRL_TX_REQUEST_HSCLK,
 			       DSIM_CLK_CTRL_TX_REQUEST_HSCLK);
 
-	ret = exynos9610_dsim_wait_bit(dsim, DSIM_DPHY_STATUS,
-				       DSIM_DPHY_STATUS_TX_READY_CLK, true);
-	if (ret)
-		return ret;
-
-	writel(~0, dsim->base + DSIM_INTSRC);
-
-	return 0;
+	return exynos9610_dsim_wait_bit(dsim, DSIM_DPHY_STATUS,
+					DSIM_DPHY_STATUS_TX_READY_CLK, true);
 }
 
 /* Wrapper so the bridge reference count is set up by devm_drm_bridge_alloc() */
@@ -686,6 +697,13 @@ static void exynos9610_dsim_bridge_atomic_pre_enable(struct drm_bridge *bridge,
 static void exynos9610_dsim_bridge_atomic_enable(struct drm_bridge *bridge,
 						 struct drm_atomic_commit *state)
 {
+	struct exynos9610_dsim *dsim = bridge_to_dsim(bridge);
+	int ret;
+
+	ret = exynos9610_dsim_hs_start(dsim);
+	if (ret)
+		dev_err(dsim->dev, "no HS clock: %d\n", ret);
+
 	exynos9610_dpu_decon_start();
 }
 
@@ -736,12 +754,16 @@ static ssize_t exynos9610_dsim_link_write(struct file *file,
 		ret = exynos9610_dsim_link_stop(dsim);
 	} else if (!strcmp(buf, "start")) {
 		ret = exynos9610_dsim_link_start(dsim);
+		if (!ret)
+			ret = exynos9610_dsim_hs_start(dsim);
 	} else if (!strcmp(buf, "dpms-off")) {
 		ret = exynos9610_dpu_decon_stop();
 		if (!ret)
 			ret = exynos9610_dsim_link_stop(dsim);
 	} else if (!strcmp(buf, "dpms-on")) {
 		ret = exynos9610_dsim_link_start(dsim);
+		if (!ret)
+			ret = exynos9610_dsim_hs_start(dsim);
 		if (!ret)
 			ret = exynos9610_dpu_decon_start();
 	} else if (!strcmp(buf, "snapshot")) {
@@ -1125,6 +1147,10 @@ static ssize_t exynos9610_dsim_host_transfer(struct mipi_dsi_host *host,
 	unsigned int nwords = 0;
 	u32 d0 = 0, d1 = 0;
 	int ret;
+
+	ret = exynos9610_dsim_hs_start(dsim);
+	if (ret)
+		return ret;
 
 	if (msg->tx_len > 0)
 		d0 = tx[0];
