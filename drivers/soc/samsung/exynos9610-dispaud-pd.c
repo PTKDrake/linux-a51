@@ -22,6 +22,7 @@
 #include <linux/delay.h>
 #include <linux/init.h>
 #include <linux/io.h>
+#include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/pm_domain.h>
@@ -141,4 +142,15 @@ static int __init dispaud_pd_init(void)
 	of_node_put(np);
 	return ret;
 }
+/*
+ * Early when built in.  As a module it cannot be unloaded: the domain stays on
+ * and its consumers keep a reference.
+ */
+#ifdef MODULE
+module_init(dispaud_pd_init);
+#else
 postcore_initcall(dispaud_pd_init);
+#endif
+
+MODULE_DESCRIPTION("Samsung Exynos 9610 DISPAUD power domain");
+MODULE_LICENSE("GPL");

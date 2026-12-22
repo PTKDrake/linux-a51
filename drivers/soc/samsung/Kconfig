@@ -126,7 +126,7 @@ config EXYNOS9610_WLBT
 	  working on that port.
 
 config EXYNOS9610_DISPAUD_PD
-	bool "Exynos 9610 DISPAUD power domain"
+	tristate "Exynos 9610 DISPAUD power domain"
 	depends on ARCH_EXYNOS || COMPILE_TEST
 	help
 	  Power up the audio DSP power domain at boot.  CMU_DISPAUD, the ABOX
