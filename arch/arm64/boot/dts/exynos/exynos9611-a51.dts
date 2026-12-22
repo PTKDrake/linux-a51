@@ -1095,9 +1095,18 @@
 	sound: sound {
 		compatible = "simple-audio-card";
 		simple-audio-card,name = "Galaxy A51";
-		simple-audio-card,widgets = "Headphone", "Headphones";
+		simple-audio-card,widgets = "Headphone", "Headphones",
+					    "Microphone", "Main Mic",
+					    "Microphone", "Sub Mic";
 		simple-audio-card,routing = "Headphones", "HPOL",
-					    "Headphones", "HPOR";
+					    "Headphones", "HPOR",
+					    "Main Mic", "MICBIAS2",
+					    "IN3P", "Main Mic",
+					    "IN3N", "Main Mic",
+					    "Sub Mic", "MICBIAS3",
+					    "IN4P", "Sub Mic",
+					    "IN4N", "Sub Mic";
+		simple-audio-card,pin-switches = "Main Mic", "Sub Mic";
 		#address-cells = <1>;
 		#size-cells = <0>;
 
