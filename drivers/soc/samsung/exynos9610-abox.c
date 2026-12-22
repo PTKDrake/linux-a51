@@ -129,13 +129,14 @@
 #define ABOX_RDMA_STATUS(id)		(0x1030 + (id) * 0x100)
 #define ABOX_RDMA_PROGRESS		BIT(31)
 /* Where the DMA reads: buffer offset and count from there, 16-byte units. */
-#define ABOX_RDMA_RBUF_OFFSET		GENMASK(28, 16)
+#define ABOX_RDMA_RBUF_OFFSET		GENMASK(27, 16)
 #define ABOX_RDMA_RBUF_CNT		GENMASK(12, 0)
 
 #define ABOX_UAIF_MODE_MASTER		BIT(2)
 #define ABOX_UAIF_SPK_ENABLE		BIT(0)
 
-#define ABOX_PCM_MAX_BUF		SZ_1M
+/* RDMA_STATUS has 12 bits for the offset: a longer buffer's position wraps. */
+#define ABOX_PCM_MAX_BUF		SZ_64K
 
 #define ABOX_IOVA_DRAM			0x80000000
 #define ABOX_IOVA_RDMA_BUFFER(id)	(0x91000000 + SZ_1M * (id))
