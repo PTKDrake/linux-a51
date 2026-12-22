@@ -60,6 +60,21 @@
 		};
 
 		/*
+		 * What S-Boot does after the next reset: PMU INFORM3, values
+		 * from Samsung's drivers/samsung/sec_reboot.c. The boot loader
+		 * stub sets "download" on every boot, so a crash or a watchdog
+		 * reset ends in Download mode; an orderly restart or power off
+		 * puts "normal" here.
+		 */
+		reboot-mode {
+			compatible = "syscon-reboot-mode";
+			offset = <0x80c>;	/* INFORM3 */
+			mode-normal = <0x12345670>;
+			mode-download = <0x12345671>;
+			mode-bootloader = <0x12345671>;
+		};
+
+		/*
 		 * Not "syscon-poweroff": that writes PS_HOLD once, which the
 		 * PMIC does not reliably latch, so the board stays powered.
 		 * The dedicated driver retries forever, like downstream.
