@@ -27,6 +27,7 @@
 #include <linux/debugfs.h>
 #include <linux/i2c.h>
 #include <linux/iio/consumer.h>
+#include <linux/leds.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
@@ -47,6 +48,8 @@
 #define SM5713_CHG_WDTCNTL	0x22
 #define SM5713_CHG_BSTCNTL1	0x23
 #define SM5713_CHG_FACTORY1	0x25
+#define SM5713_CHG_FLED1CNTL1	0x41
+#define SM5713_CHG_FLED1CNTL2	0x42
 #define SM5713_CHG_DEVICEID	0x50
 
 /* STATUS1 */
@@ -138,8 +141,20 @@
 #define SM5713_CHG_CNTL2_MODE_MASK	GENMASK(3, 0)
 #define SM5713_CHG_OP_MODE_CHG_VBUS	0x5
 #define SM5713_CHG_OP_MODE_USB_OTG	0x7
+#define SM5713_CHG_OP_MODE_FLASH_BOOST	0x8
+#define SM5713_CHG_BSTOUT_MASK		GENMASK(3, 0)
+#define SM5713_CHG_BSTOUT_4500MV	0x1
 #define SM5713_CHG_BSTOUT_5100MV	0x6
 #define SM5713_CHG_OTG_CURRENT_900MA	(0x1 << 6)
+
+/*
+ * Flash LED 1 as a torch: FLED1CNTL2[6:4] is the current, 50 mA plus 25 mA a
+ * step.  Steps 1 to 5 are the brightness levels of the stock device tree.
+ */
+#define SM5713_CHG_FLED_MODE_MASK	GENMASK(1, 0)
+#define SM5713_CHG_FLED_MODE_TORCH	0x1
+#define SM5713_CHG_FLED_TORCH_MASK	GENMASK(6, 4)
+#define SM5713_CHG_FLED_TORCH_MAX	5
 
 /* Cable type comes from the MUIC's own 1 s poll, so matching it is enough */
 #define SM5713_CHG_CABLE_PERIOD		msecs_to_jiffies(2000)
@@ -181,6 +196,8 @@ struct sm5713_ntc_point {
  * @wdt_recovery_logged: the current expiry was already reported
  * @suspended:	system sleep: the I2C bus is gone, no work may run
  * @otg:	the part boosts VBUS for an accessory, nothing to charge from
+ * @torch:	flash LED, at torch currents only
+ * @torch_on:	the torch is lit
  * @ntc_chan:	ADC channel of the battery thermistor
  * @ntc:	thermistor curve, ascending ADC value, falling temperature
  * @ntc_points:	number of entries in @ntc
@@ -209,6 +226,8 @@ struct sm5713_charger {
 	bool wdt_recovery_logged;
 	bool suspended;
 	bool otg;
+	struct led_classdev torch;
+	bool torch_on;
 	struct iio_channel *ntc_chan;
 	struct sm5713_ntc_point *ntc;
 	int ntc_points;
@@ -473,6 +492,65 @@ static bool __sm5713_chg_apply(struct sm5713_charger *chg)
 	return allow;
 }
 
+/*
+ * The LED is fed from VBUS while there is some, else from the boost converter.
+ * Called on every change and from the limit work, which notices the cable.
+ */
+static int __sm5713_chg_torch_supply(struct sm5713_charger *chg)
+{
+	bool boost;
+	u32 st1;
+	int ret;
+
+	if (chg->otg)
+		return 0;
+
+	ret = sm5713_chg_read(chg, SM5713_CHG_STATUS1, &st1);
+	if (ret)
+		return ret;
+	boost = chg->torch_on && !(st1 & SM5713_CHG_STATUS1_VBUS_POK);
+	if (boost) {
+		ret = sm5713_chg_update_bits(chg, SM5713_CHG_BSTCNTL1,
+					     SM5713_CHG_BSTOUT_MASK,
+					     SM5713_CHG_BSTOUT_4500MV);
+		if (ret)
+			return ret;
+	}
+
+	return sm5713_chg_update_bits(chg, SM5713_CHG_CNTL2,
+				      SM5713_CHG_CNTL2_MODE_MASK,
+				      boost ? SM5713_CHG_OP_MODE_FLASH_BOOST :
+					      SM5713_CHG_OP_MODE_CHG_VBUS);
+}
+
+static int sm5713_chg_torch_set(struct led_classdev *cdev,
+				enum led_brightness level)
+{
+	struct sm5713_charger *chg = container_of(cdev, struct sm5713_charger,
+						  torch);
+	int ret = 0, err;
+
+	mutex_lock(&chg->lock);
+	chg->torch_on = level;
+	if (level) {
+		ret = sm5713_chg_update_bits(chg, SM5713_CHG_FLED1CNTL2,
+					     SM5713_CHG_FLED_TORCH_MASK,
+					     level << 4);
+		if (!ret)
+			ret = __sm5713_chg_torch_supply(chg);
+		if (ret)
+			chg->torch_on = false;
+	}
+	err = sm5713_chg_update_bits(chg, SM5713_CHG_FLED1CNTL1,
+				     SM5713_CHG_FLED_MODE_MASK,
+				     chg->torch_on ? SM5713_CHG_FLED_MODE_TORCH : 0);
+	if (!chg->torch_on)
+		__sm5713_chg_torch_supply(chg);
+	mutex_unlock(&chg->lock);
+
+	return ret ?: err;
+}
+
 /**
  * sm5713_chg_limit_work() - enforce charge limit and temperature window
  * @work:	delayed work
@@ -486,6 +564,8 @@ static void sm5713_chg_limit_work(struct work_struct *work)
 	mutex_lock(&chg->lock);
 	if (!chg->otg)
 		__sm5713_chg_apply(chg);
+	if (chg->torch_on)
+		__sm5713_chg_torch_supply(chg);
 	mutex_unlock(&chg->lock);
 
 	if (!chg->suspended)
@@ -1066,6 +1146,17 @@ static int sm5713_chg_probe(struct i2c_client *client)
 				     "Failed to register power supply\n");
 
 	i2c_set_clientdata(client, chg);
+
+	if (IS_ENABLED(CONFIG_LEDS_CLASS)) {
+		chg->torch.name = "white:torch";
+		chg->torch.max_brightness = SM5713_CHG_FLED_TORCH_MAX;
+		chg->torch.brightness_set_blocking = sm5713_chg_torch_set;
+		chg->torch.flags = LED_CORE_SUSPENDRESUME;
+		ret = devm_led_classdev_register(&client->dev, &chg->torch);
+		if (ret)
+			return dev_err_probe(&client->dev, ret,
+					     "Failed to register the torch\n");
+	}
 
 	debugfs_create_file("otg_boost", 0644, NULL, chg,
 			    &sm5713_chg_otg_fops);
