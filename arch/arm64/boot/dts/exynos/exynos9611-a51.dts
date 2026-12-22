@@ -274,6 +274,15 @@
 			no-map;
 		};
 
+		/*
+		 * Table of voltages for this chip, left here by the bootloader
+		 * (stock ect node).  The CPU clock driver reads it.
+		 */
+		ect_mem: ect@a0000000 {
+			reg = <0x0 0xa0000000 0x3a000>;
+			no-map;
+		};
+
 		/* Log buffer the secure world writes to (stock seclog_mem) */
 		seclog_mem: seclog@c0000000 {
 			reg = <0x0 0xc0000000 0x80000>;
