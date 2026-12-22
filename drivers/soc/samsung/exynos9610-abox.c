@@ -1003,6 +1003,22 @@ static int abox_uaif_hw_params(struct snd_pcm_substream *substream,
 	return 0;
 }
 
+/*
+ * The codec is powered up after this and before the trigger: give it BCLK and
+ * LRCK by then, they click when they start under a running headphone amplifier.
+ */
+static int abox_uaif_prepare(struct snd_pcm_substream *substream,
+			     struct snd_soc_dai *dai)
+{
+	struct exynos9610_abox *abox = snd_soc_component_get_drvdata(dai->component);
+	unsigned int uaif = abox_dai_uaif(dai);
+
+	if (uaif == ABOX_UAIF_CODEC)
+		writel(readl(abox->sfr + ABOX_UAIF_CTRL0(uaif)) |
+		       ABOX_UAIF_SPK_ENABLE, abox->sfr + ABOX_UAIF_CTRL0(uaif));
+	return 0;
+}
+
 static void abox_uaif_shutdown(struct snd_pcm_substream *substream,
 			       struct snd_soc_dai *dai)
 {
@@ -1015,6 +1031,7 @@ static void abox_uaif_shutdown(struct snd_pcm_substream *substream,
 }
 
 static const struct snd_soc_dai_ops abox_uaif_dai_ops = {
+	.prepare = abox_uaif_prepare,
 	.shutdown = abox_uaif_shutdown,
 	.set_fmt = abox_uaif_set_fmt,
 	.hw_params = abox_uaif_hw_params,
