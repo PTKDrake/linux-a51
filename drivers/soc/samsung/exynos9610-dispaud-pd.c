@@ -25,8 +25,8 @@
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
+#include <linux/platform_device.h>
 #include <linux/pm_domain.h>
-#include <linux/slab.h>
 
 #define DISPAUD_PMU_CONFIG	0x0
 #define DISPAUD_PMU_STATUS	0x4
@@ -77,29 +77,32 @@ static int dispaud_pd_power_off(struct generic_pm_domain *genpd)
 	return 0;
 }
 
-static int __init dispaud_pd_init(void)
+static void __iomem *dispaud_pd_iomap(struct device *dev,
+				      struct device_node *np, int index)
 {
-	struct device_node *np;
+	struct resource res;
+
+	if (of_address_to_resource(np, index, &res))
+		return NULL;
+
+	return devm_ioremap(dev, res.start, resource_size(&res));
+}
+
+static int dispaud_pd_probe(struct platform_device *pdev)
+{
+	struct device *dev = &pdev->dev;
+	struct device_node *abox_np;
 	struct dispaud_pd *pd;
 	int ret;
 
-	np = of_find_compatible_node(NULL, NULL, "samsung,exynos9610-dispaud-pd");
-	if (!np)
-		return 0;
-
-	pd = kzalloc(sizeof(*pd), GFP_KERNEL);
-	if (!pd) {
-		of_node_put(np);
+	pd = devm_kzalloc(dev, sizeof(*pd), GFP_KERNEL);
+	if (!pd)
 		return -ENOMEM;
-	}
 
-	pd->pmu = of_iomap(np, 0);
-	if (!pd->pmu) {
-		pr_err("dispaud: cannot map PMU registers\n");
-		kfree(pd);
-		of_node_put(np);
+	/* Mapped without claiming them: the PMU and the ABOX driver do that. */
+	pd->pmu = dispaud_pd_iomap(dev, dev->of_node, 0);
+	if (!pd->pmu)
 		return -ENOMEM;
-	}
 
 	/*
 	 * Map the gate registers now, but leave the domain off: platform_probe()
@@ -107,16 +110,13 @@ static int __init dispaud_pd_init(void)
 	 * ABOX SysMMU gets its clock gate opened just before exynos-iommu reads
 	 * the version register.
 	 */
-	{
-		struct device_node *abox_np;
-
-		abox_np = of_find_compatible_node(NULL, NULL,
-						  "samsung,exynos9610-abox");
-		if (abox_np) {
-			pd->cmu = of_iomap(abox_np, 1);
-			pd->top = of_iomap(abox_np, 2);
-			of_node_put(abox_np);
-		}
+	abox_np = of_find_compatible_node(NULL, NULL, "samsung,exynos9610-abox");
+	if (abox_np) {
+		pd->cmu = dispaud_pd_iomap(dev, abox_np, 1);
+		pd->top = dispaud_pd_iomap(dev, abox_np, 2);
+		of_node_put(abox_np);
+		if (!pd->cmu || !pd->top)
+			return -ENOMEM;
 	}
 
 	pd->genpd.name = "pd-dispaud";
@@ -126,31 +126,40 @@ static int __init dispaud_pd_init(void)
 	/*
 	 * Register the domain off.  The ABOX probe asks for it through runtime
 	 * PM, so a machine that never touches audio never writes the PMU
-	 * registers at all.  Doing this in postcore was what made a bad
-	 * DISPAUD state hang the whole boot before display came up.
+	 * registers at all.
 	 */
-	pm_genpd_init(&pd->genpd, NULL, true);
+	ret = pm_genpd_init(&pd->genpd, NULL, true);
+	if (ret)
+		return ret;
 
-	ret = of_genpd_add_provider_simple(np, &pd->genpd);
-	if (ret) {
-		pr_err("dispaud: cannot register power domain: %d\n", ret);
+	ret = of_genpd_add_provider_simple(dev->of_node, &pd->genpd);
+	if (ret)
 		pm_genpd_remove(&pd->genpd);
-		iounmap(pd->pmu);
-		kfree(pd);
-	}
 
-	of_node_put(np);
 	return ret;
 }
-/*
- * Early when built in.  As a module it cannot be unloaded: the domain stays on
- * and its consumers keep a reference.
- */
-#ifdef MODULE
+
+static const struct of_device_id dispaud_pd_of_match[] = {
+	{ .compatible = "samsung,exynos9610-dispaud-pd" },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, dispaud_pd_of_match);
+
+/* No way back: the domain stays on and its consumers keep a reference. */
+static struct platform_driver dispaud_pd_driver = {
+	.probe = dispaud_pd_probe,
+	.driver = {
+		.name = "exynos9610-dispaud-pd",
+		.of_match_table = dispaud_pd_of_match,
+		.suppress_bind_attrs = true,
+	},
+};
+
+static int __init dispaud_pd_init(void)
+{
+	return platform_driver_register(&dispaud_pd_driver);
+}
 module_init(dispaud_pd_init);
-#else
-postcore_initcall(dispaud_pd_init);
-#endif
 
 MODULE_DESCRIPTION("Samsung Exynos 9610 DISPAUD power domain");
 MODULE_LICENSE("GPL");
