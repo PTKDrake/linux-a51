@@ -2367,6 +2367,13 @@ static int exynos9610_ufs_drv_init(struct exynos_ufs *ufs)
 	ufs->avail_ln_tx = 1;
 
 	/*
+	 * System suspend isolates the PHY, and leaving hibern8 after that has
+	 * failed on every resume (SM-A515F).  Turn the link off instead and
+	 * start it again, which is what the recovery did anyway.
+	 */
+	ufs->hba->spm_lvl = UFS_PM_LVL_5;
+
+	/*
 	 * Program the sysreg IO-coherency bits (offset 0x1010, BIT(8)|BIT(9))
 	 * exactly as downstream's ufs-dma-coherency node does.  Only gs101
 	 * and exynosauto call this, so without it a non-zero .iocc_mask would
