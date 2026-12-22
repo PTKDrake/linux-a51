@@ -27,6 +27,7 @@
 #include <linux/regmap.h>
 #include <linux/uaccess.h>
 
+#include <drm/drm_atomic_state_helper.h>
 #include <drm/drm_bridge.h>
 #include <drm/drm_mipi_dsi.h>
 
@@ -679,6 +680,9 @@ static const struct drm_bridge_funcs exynos9610_dsim_bridge_funcs = {
 	.atomic_pre_enable = exynos9610_dsim_bridge_atomic_pre_enable,
 	.atomic_enable = exynos9610_dsim_bridge_atomic_enable,
 	.atomic_post_disable = exynos9610_dsim_bridge_atomic_post_disable,
+	.atomic_create_state = drm_atomic_helper_bridge_create_state,
+	.atomic_duplicate_state = drm_atomic_helper_bridge_duplicate_state,
+	.atomic_destroy_state = drm_atomic_helper_bridge_destroy_state,
 };
 
 struct drm_bridge *exynos9610_dsim_link_bridge(struct mipi_dsi_host *host)
@@ -1457,6 +1461,9 @@ static int exynos9610_dsim_probe(struct platform_device *pdev)
 	link->dsim = dsim;
 	link->bridge.of_node = dsim->dev->of_node;
 	dsim->link_bridge = &link->bridge;
+	ret = devm_drm_bridge_add(dsim->dev, &link->bridge);
+	if (ret)
+		return ret;
 
 	dsim->sysreg = syscon_regmap_lookup_by_phandle(dsim->dev->of_node,
 						       "samsung,disp-sysreg");
