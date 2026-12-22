@@ -171,8 +171,6 @@ static const struct net_device_ops wlbt_netdev_ops = {
 	.ndo_start_xmit = wlbt_net_xmit,
 };
 
-static const u8 wlbt_mac[ETH_ALEN] = { 0x8c, 0x77, 0x12, 0xaa, 0xbb, 0xcc };
-
 int wlbt_register_wiphy(struct exynos_wlbt *w)
 {
 	struct wireless_dev *wdev;
@@ -243,7 +241,15 @@ int wlbt_register_wiphy(struct exynos_wlbt *w)
 	ndev->ieee80211_ptr = wdev;
 	ndev->netdev_ops = &wlbt_netdev_ops;
 	SET_NETDEV_DEV(ndev, w->dev);
-	eth_hw_addr_set(ndev, wlbt_mac);
+	/*
+	 * The peer is told the station's address, it has none of its own.  The
+	 * one Samsung assigned is in the EFS partition, which Linux leaves alone,
+	 * so without one in the device tree make one up: two phones on a network
+	 * must not share a constant.
+	 */
+	if (device_get_mac_address(w->dev, w->mac))
+		eth_random_addr(w->mac);
+	eth_hw_addr_set(ndev, w->mac);
 
 	/* Registering an interface from a driver's own probe means taking the
 	 * two locks cfg80211 expects its callers to hold; without them the netdev

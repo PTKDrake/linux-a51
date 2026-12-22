@@ -241,18 +241,21 @@ static ssize_t wlbt_debugfs_hip4(struct file *file, const char __user *buf,
 	 * in a capture on the access point.
 	 */
 	if (!strcmp(cmd, "sendd")) {
-		static const u8 arp[42] = {
+		u8 arp[42] = {
 			0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-			0x8c, 0x77, 0x12, 0xaa, 0xbb, 0xcc,
+			0, 0, 0, 0, 0, 0,		/* our address */
 			0x08, 0x06,			/* ARP */
 			0x00, 0x01, 0x08, 0x00, 0x06, 0x04, 0x00, 0x01,
-			0x8c, 0x77, 0x12, 0xaa, 0xbb, 0xcc,
+			0, 0, 0, 0, 0, 0,		/* our address */
 			0xc0, 0xa8, 0x63, 0x02,		/* 192.168.99.2 */
 			0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 			0xc0, 0xa8, 0x63, 0x01,		/* 192.168.99.1 */
 		};
 		u8 probe[sizeof(hdr) + 24];
 		struct wlbt_fapi_hdr dh = { };
+
+		memcpy(arp + 6, w->mac, ETH_ALEN);
+		memcpy(arp + 22, w->mac, ETH_ALEN);
 
 		dh.id = cpu_to_le16(0x1000);		/* MA_UNITDATA_REQ */
 		dh.sender_pid = cpu_to_le16(FAPI_SENDER_PID);

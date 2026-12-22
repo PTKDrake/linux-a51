@@ -424,7 +424,6 @@ bool wlbt_channel_passive(u16 freq)
 int wlbt_mlme_add_scan(struct exynos_wlbt *w, u16 scan_id,
 			      struct cfg80211_scan_request *req)
 {
-	static const u8 scan_mac[6] = { 0x8c, 0x77, 0x12, 0xaa, 0xbb, 0xcc };
 	u8 sig[sizeof(struct wlbt_fapi_hdr) + 26];
 	u8 dat[2 + 19 + 7 + 3 * (ARRAY_SIZE(wlbt_2ghz_channels) +
 				 ARRAY_SIZE(wlbt_5ghz_channels))];
@@ -437,7 +436,7 @@ int wlbt_mlme_add_scan(struct exynos_wlbt *w, u16 scan_id,
 	put_unaligned_le16(0, sig + sizeof(hdr) + 0);
 	put_unaligned_le16(scan_id, sig + sizeof(hdr) + 2);
 	put_unaligned_le16(2, sig + sizeof(hdr) + 4);	/* full scan */
-	memcpy(sig + sizeof(hdr) + 6, scan_mac, sizeof(scan_mac));
+	memcpy(sig + sizeof(hdr) + 6, w->mac, sizeof(w->mac));
 	put_unaligned_le16(4, sig + sizeof(hdr) + 12);	/* real time results */
 
 	/* Wildcard SSID: a broadcast scan always carries one. */

@@ -683,6 +683,7 @@ struct wlbt_trace_rec {
 
 struct exynos_wlbt {
 	struct device *dev;
+	u8 mac[ETH_ALEN];
 	void __iomem *mbox;
 	struct regmap *pmu;
 	struct regmap *baaw_p;

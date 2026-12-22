@@ -624,7 +624,6 @@ static int wlbt_cfg_scan(struct wiphy *wiphy,
  */
 static int wlbt_mlme_add_vif_at(struct exynos_wlbt *w, u16 vif, u16 type)
 {
-	static const u8 mac[6] = { 0x8c, 0x77, 0x12, 0xaa, 0xbb, 0xcc };
 	/*
 	 * The vendor passes the broadcast address as the vif's partner address for
 	 * a station (cfg80211_ops.c:1030-1362: device_address is initialised to
@@ -642,7 +641,7 @@ static int wlbt_mlme_add_vif_at(struct exynos_wlbt *w, u16 vif, u16 type)
 	 */
 	memset(sig, 0, sizeof(sig));
 	put_unaligned_le16(vif, sig + sizeof(hdr) + 0);
-	memcpy(sig + sizeof(hdr) + 2, mac, sizeof(mac));
+	memcpy(sig + sizeof(hdr) + 2, w->mac, sizeof(w->mac));
 	put_unaligned_le16(type, sig + sizeof(hdr) + 8);
 	memcpy(sig + sizeof(hdr) + 10, partner, sizeof(partner));
 
