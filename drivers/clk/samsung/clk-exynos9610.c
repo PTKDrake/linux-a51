@@ -117,6 +117,7 @@
 #define GATE_CMGP_CMU_PCLK		0x2004
 #define GATE_CMGP_GPIO_PCLK		0x2014
 #define GATE_CMGP_SYSREG_PCLK		0x2074
+#define QCH_CMGP_ADC_S0			0x3004
 #define QCH_CMGP_I2C			0x3014
 
 #define DLL_APM_N_DCO			0x0004
@@ -1660,6 +1661,9 @@ static void __init exynos9610_cmu_cmgp_init(struct device_node *np)
 	if (exynos9610_register_qch(ctx, CLK_CMGP_I2C_QCH, "qch_cmgp_i2c",
 				    "div_clk_cmgp_i2c", QCH_CMGP_I2C))
 		pr_err("%s: failed to register CMGP I2C QCH gate\n", __func__);
+	if (exynos9610_register_qch(ctx, CLK_CMGP_ADC_QCH, "qch_cmgp_adc_s0",
+				    "div_clk_cmgp_adc", QCH_CMGP_ADC_S0))
+		pr_err("%s: failed to register CMGP ADC QCH gate\n", __func__);
 }
 
 CLK_OF_DECLARE(exynos9610_cmu_cmgp, "samsung,exynos9610-cmu-cmgp",

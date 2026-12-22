@@ -1344,6 +1344,16 @@
 	 * 30 MHz RCO clock at divider 1; the QCH gate is modelled in
 	 * clk-exynos9610.c.
 	 */
+	adc: adc@11c30000 {
+		compatible = "samsung,exynos9610-adc";
+		reg = <0x0 0x11c30000 0x100>;
+		interrupts = <GIC_SPI 271 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&cmu_cmgp CLK_CMGP_ADC_QCH>;
+		clock-names = "adc";
+		#io-channel-cells = <1>;
+		status = "disabled";
+	};
+
 	hsi2c_3: i2c@11d10000 {
 		compatible = "samsung,exynos9610-hsi2c", "samsung,exynos7-hsi2c";
 		reg = <0x0 0x11d10000 0x1000>;

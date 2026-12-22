@@ -169,7 +169,8 @@
 #define CLK_CMGP_DIV_USI00		7
 #define CLK_CMGP_DIV_ADC		8
 #define CLK_CMGP_I2C_QCH		9
-#define CLK_CMGP_NR_CLKS		10
+#define CLK_CMGP_ADC_QCH		10
+#define CLK_CMGP_NR_CLKS		11
 
 /* CMU_FSYS */
 #define CLK_FSYS_MOUT_BUS_USER		1
