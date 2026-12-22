@@ -1083,7 +1083,7 @@
 		samsung,abox-bootargs-offset = <0x22e00>;
 		#sound-dai-cells = <1>;
 		pinctrl-names = "default";
-		pinctrl-0 = <&aud_i2s2_bus &xclkout0>;
+		pinctrl-0 = <&aud_i2s0_bus &aud_i2s2_bus &xclkout0>;
 		status = "okay";
 	};
 
@@ -1095,16 +1095,40 @@
 	sound: sound {
 		compatible = "simple-audio-card";
 		simple-audio-card,name = "Galaxy A51";
-		simple-audio-card,format = "i2s";
-		simple-audio-card,bitclock-master = <&cpu_dai>;
-		simple-audio-card,frame-master = <&cpu_dai>;
+		simple-audio-card,widgets = "Headphone", "Headphones";
+		simple-audio-card,routing = "Headphones", "HPOL",
+					    "Headphones", "HPOR";
+		#address-cells = <1>;
+		#size-cells = <0>;
 
-		cpu_dai: simple-audio-card,cpu {
-			sound-dai = <&abox 0>;
+		simple-audio-card,dai-link@0 {
+			reg = <0>;
+			format = "i2s";
+			bitclock-master = <&speaker_cpu>;
+			frame-master = <&speaker_cpu>;
+
+			speaker_cpu: cpu {
+				sound-dai = <&abox 0>;
+			};
+
+			codec {
+				sound-dai = <&rt5510>;
+			};
 		};
 
-		codec_dai: simple-audio-card,codec {
-			sound-dai = <&rt5510>;
+		simple-audio-card,dai-link@1 {
+			reg = <1>;
+			format = "i2s";
+			bitclock-master = <&headphones_cpu>;
+			frame-master = <&headphones_cpu>;
+
+			headphones_cpu: cpu {
+				sound-dai = <&abox 1>;
+			};
+
+			codec {
+				sound-dai = <&rt5665 0>;
+			};
 		};
 	};
 
