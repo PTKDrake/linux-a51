@@ -6373,6 +6373,16 @@ static int ufshcd_disable_auto_bkops(struct ufs_hba *hba)
 		goto out;
 
 	/*
+	 * The queries below are refused then, and nothing is written that would
+	 * need background operations. Left enabled, they would keep the link on
+	 * in suspend while VCC goes off.
+	 */
+	if (IS_ENABLED(CONFIG_SCSI_UFS_READ_ONLY)) {
+		hba->auto_bkops_enabled = false;
+		goto out;
+	}
+
+	/*
 	 * If host assisted BKOPs is to be enabled, make sure
 	 * urgent bkops exception is allowed.
 	 */
