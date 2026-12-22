@@ -131,7 +131,7 @@ MODULE_PARM_DESC(ptk_id, "Key index to use for the pairwise key, 0 keeps the sup
  * The peer inspects an EAPOL key frame itself and can issue MLME_SETKEYS from
  * its own copy of the link, so the PMK hand-off is separable too.
  */
-bool send_pmk = true;
+bool send_pmk;
 module_param(send_pmk, bool, 0644);
 MODULE_PARM_DESC(send_pmk, "Hand the PMK to the peer for its own 4-way handshake");
 
@@ -302,11 +302,10 @@ MODULE_PARM_DESC(rx_ptr, "Follow the frame pointer in a received-frame indicatio
  * read itself is what the peer will not tolerate.
  */
 /*
- * Taking the frame out of a chain and delivering it is what a hard freeze has
- * been reproduced on twice, so it is separate from reading the chain (which is
- * safe) and from handing the chain's ethernet frames to the stack.
+ * The peer delivers the EAPOL frames of a WPA handshake this way, so without
+ * it no protected network can be joined.
  */
-bool rx_chain_frame;
+bool rx_chain_frame = true;
 bool fourway_offload;
 bool sae_defer_join;
 bool sae_join_retry;
