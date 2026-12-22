@@ -828,15 +828,15 @@ static int abox_pcm_trigger(struct snd_soc_component *component,
 	/* struct IPC_PCMTASK_MSG.param.trigger is the first parameter. */
 	ret = abox_pcm_send(abox, PCM_PLTDAI_TRIGGER, start ? 1 : 0, 0, 0, 0);
 
-	/* Toggle the UAIF word clock even if the firmware rejected the RDMA
-	 * command, otherwise a failed stop leaves BCLK/WS running forever.
+	/*
+	 * Only start the clocks here.  They go off in abox_uaif_shutdown(),
+	 * when the amplifier is muted: it tears if BCLK stops under it.
 	 */
-	ctrl0 = readl(abox->sfr + ABOX_UAIF_CTRL0(ABOX_UAIF_ID));
-	if (start)
-		ctrl0 |= ABOX_UAIF_SPK_ENABLE;
-	else
-		ctrl0 &= ~ABOX_UAIF_SPK_ENABLE;
-	writel(ctrl0, abox->sfr + ABOX_UAIF_CTRL0(ABOX_UAIF_ID));
+	if (start) {
+		ctrl0 = readl(abox->sfr + ABOX_UAIF_CTRL0(ABOX_UAIF_ID));
+		writel(ctrl0 | ABOX_UAIF_SPK_ENABLE,
+		       abox->sfr + ABOX_UAIF_CTRL0(ABOX_UAIF_ID));
+	}
 
 	if (start) {
 		struct snd_pcm_runtime *runtime = substream->runtime;
@@ -973,7 +973,18 @@ static int abox_uaif_hw_params(struct snd_pcm_substream *substream,
 	return 0;
 }
 
+static void abox_uaif_shutdown(struct snd_pcm_substream *substream,
+			       struct snd_soc_dai *dai)
+{
+	struct exynos9610_abox *abox = snd_soc_component_get_drvdata(dai->component);
+	u32 ctrl0 = readl(abox->sfr + ABOX_UAIF_CTRL0(ABOX_UAIF_ID));
+
+	writel(ctrl0 & ~ABOX_UAIF_SPK_ENABLE,
+	       abox->sfr + ABOX_UAIF_CTRL0(ABOX_UAIF_ID));
+}
+
 static const struct snd_soc_dai_ops abox_uaif_dai_ops = {
+	.shutdown = abox_uaif_shutdown,
 	.set_fmt = abox_uaif_set_fmt,
 	.hw_params = abox_uaif_hw_params,
 };

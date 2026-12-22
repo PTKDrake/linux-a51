@@ -472,8 +472,21 @@ static int mt6660_component_aif_hw_params(struct snd_pcm_substream *substream,
 	return 0;
 }
 
+static int mt6660_component_aif_mute(struct snd_soc_dai *dai, int mute,
+				     int stream)
+{
+	int ret;
+
+	ret = snd_soc_component_update_bits(dai->component,
+					    MT6660_REG_SYSTEM_CTRL, 0x02,
+					    mute ? 0x02 : 0x00);
+	return ret < 0 ? ret : 0;
+}
+
 static const struct snd_soc_dai_ops mt6660_component_aif_ops = {
 	.hw_params = mt6660_component_aif_hw_params,
+	.mute_stream = mt6660_component_aif_mute,
+	.no_capture_mute = 1,
 };
 
 #define STUB_RATES	SNDRV_PCM_RATE_8000_192000
