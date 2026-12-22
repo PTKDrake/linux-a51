@@ -109,7 +109,7 @@ config EXYNOS9610_WLBT
 	tristate "Exynos 9610 SCSC/WLBT Wi-Fi and Bluetooth transport"
 	depends on ARCH_EXYNOS || COMPILE_TEST
 	depends on ARM64
-	depends on EXYNOS9610_ABOX
+	depends on EXYNOS9610_ABOX || !EXYNOS9610_ABOX
 	help
 	  Power up the Samsung SCSC ("mx140") WiFi/Bluetooth subsystem, load
 	  its firmware and drive its Wi-Fi transport over the HIP4 queues: a
