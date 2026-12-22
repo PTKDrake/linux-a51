@@ -213,22 +213,56 @@ static int mt6660_component_get_volsw(struct snd_kcontrol *kcontrol,
 	return 0;
 }
 
+/* A powered-down chip ignores writes and answers reads with junk. */
+static int mt6660_get_volsw_awake(struct snd_kcontrol *kcontrol,
+				  struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
+	int ret;
+
+	ret = pm_runtime_resume_and_get(component->dev);
+	if (ret < 0)
+		return ret;
+	ret = snd_soc_get_volsw(kcontrol, ucontrol);
+	pm_runtime_put(component->dev);
+	return ret;
+}
+
+static int mt6660_put_volsw_awake(struct snd_kcontrol *kcontrol,
+				  struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
+	int ret;
+
+	ret = pm_runtime_resume_and_get(component->dev);
+	if (ret < 0)
+		return ret;
+	ret = snd_soc_put_volsw(kcontrol, ucontrol);
+	pm_runtime_put(component->dev);
+	return ret;
+}
+
+#define MT6660_SINGLE(xname, reg, shift, max, invert) \
+	SOC_SINGLE_EXT(xname, reg, shift, max, invert, \
+		       mt6660_get_volsw_awake, mt6660_put_volsw_awake)
+
 static const DECLARE_TLV_DB_SCALE(vol_ctl_tlv, -1155, 5, 0);
 
 static const struct snd_kcontrol_new mt6660_component_snd_controls[] = {
-	SOC_SINGLE_TLV("Digital Volume", MT6660_REG_VOL_CTRL, 0, 255,
-			   1, vol_ctl_tlv),
-	SOC_SINGLE("Hard Clip Switch", MT6660_REG_HCLIP_CTRL, 8, 1, 0),
-	SOC_SINGLE("Clip Switch", MT6660_REG_SPS_CTRL, 0, 1, 0),
-	SOC_SINGLE("Boost Mode", MT6660_REG_BST_CTRL, 0, 3, 0),
-	SOC_SINGLE("DRE Switch", MT6660_REG_DRE_CTRL, 0, 1, 0),
-	SOC_SINGLE("DC Protect Switch",	MT6660_REG_DC_PROTECT_CTRL, 3, 1, 0),
-	SOC_SINGLE("Data Output Left Channel Selection",
+	SOC_SINGLE_EXT_TLV("Digital Volume", MT6660_REG_VOL_CTRL, 0, 255, 1,
+			   mt6660_get_volsw_awake, mt6660_put_volsw_awake,
+			   vol_ctl_tlv),
+	MT6660_SINGLE("Hard Clip Switch", MT6660_REG_HCLIP_CTRL, 8, 1, 0),
+	MT6660_SINGLE("Clip Switch", MT6660_REG_SPS_CTRL, 0, 1, 0),
+	MT6660_SINGLE("Boost Mode", MT6660_REG_BST_CTRL, 0, 3, 0),
+	MT6660_SINGLE("DRE Switch", MT6660_REG_DRE_CTRL, 0, 1, 0),
+	MT6660_SINGLE("DC Protect Switch",	MT6660_REG_DC_PROTECT_CTRL, 3, 1, 0),
+	MT6660_SINGLE("Data Output Left Channel Selection",
 		   MT6660_REG_DATAO_SEL, 3, 7, 0),
-	SOC_SINGLE("Data Output Right Channel Selection",
+	MT6660_SINGLE("Data Output Right Channel Selection",
 		   MT6660_REG_DATAO_SEL, 0, 7, 0),
 	SOC_SINGLE_EXT("T0 SEL", MT6660_REG_CALI_T0, 0, 7, 0,
-		       snd_soc_get_volsw, NULL),
+		       mt6660_get_volsw_awake, NULL),
 	SOC_SINGLE_EXT("Chip Rev", MT6660_REG_DEVID, 8, 15, 0,
 		       mt6660_component_get_volsw, NULL),
 };
@@ -577,6 +611,8 @@ static int mt6660_i2c_probe(struct i2c_client *client)
 					       &mt6660_codec_dai, 1);
 	if (ret)
 		pm_runtime_disable(chip->dev);
+	else
+		pm_runtime_idle(chip->dev);
 
 	return ret;
 
