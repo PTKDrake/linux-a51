@@ -26,6 +26,17 @@ config SCSI_UFS_BSG
 	  Select this if you need a bsg device node for your UFS controller.
 	  If unsure, say N.
 
+config SCSI_UFS_READ_ONLY
+	bool "Refuse every command that changes the UFS device"
+	help
+	  For bringing up a phone whose storage holds data that must survive.
+	  Only SCSI commands that read, and the queries that read, reach the
+	  device. The one exception among the queries is the fDeviceInit flag,
+	  which every boot sets. Writes fail with a write protect error.
+
+	  This is for test kernels: no file system can be written with it.
+	  Say N.
+
 config SCSI_UFS_CRYPTO
 	bool "UFS Crypto Engine Support"
 	depends on BLK_INLINE_ENCRYPTION

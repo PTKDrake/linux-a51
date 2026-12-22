@@ -3084,6 +3084,55 @@ static int ufshcd_init_cmd_priv(struct Scsi_Host *host, struct scsi_cmnd *cmd)
 	return 0;
 }
 
+/*
+ * CONFIG_SCSI_UFS_READ_ONLY: the commands that leave the contents and the
+ * configuration of the device alone. START STOP UNIT only changes its power
+ * mode, and SYNCHRONIZE CACHE has nothing to write back.
+ */
+static bool ufshcd_scsi_cmd_allowed(const struct scsi_cmnd *cmd)
+{
+	if (!IS_ENABLED(CONFIG_SCSI_UFS_READ_ONLY))
+		return true;
+
+	switch (cmd->cmnd[0]) {
+	case TEST_UNIT_READY:
+	case REQUEST_SENSE:
+	case INQUIRY:
+	case REPORT_LUNS:
+	case MODE_SENSE:
+	case MODE_SENSE_10:
+	case READ_CAPACITY:
+	case READ_6:
+	case READ_10:
+	case READ_16:
+	case START_STOP:
+	case SYNCHRONIZE_CACHE:
+		return true;
+	case SERVICE_ACTION_IN_16:
+		return (cmd->cmnd[1] & 0x1f) == SAI_READ_CAPACITY_16;
+	default:
+		return false;
+	}
+}
+
+static bool ufshcd_query_allowed(const struct ufs_query_req *req)
+{
+	if (!IS_ENABLED(CONFIG_SCSI_UFS_READ_ONLY))
+		return true;
+
+	switch (req->upiu_req.opcode) {
+	case UPIU_QUERY_OPCODE_NOP:
+	case UPIU_QUERY_OPCODE_READ_DESC:
+	case UPIU_QUERY_OPCODE_READ_ATTR:
+	case UPIU_QUERY_OPCODE_READ_FLAG:
+		return true;
+	case UPIU_QUERY_OPCODE_SET_FLAG:
+		return req->upiu_req.idn == QUERY_FLAG_IDN_FDEVICEINIT;
+	default:
+		return false;
+	}
+}
+
 /**
  * ufshcd_queuecommand - main entry point for SCSI requests
  * @host: SCSI host pointer
@@ -3098,6 +3147,15 @@ static enum scsi_qc_status ufshcd_queuecommand(struct Scsi_Host *host,
 	int tag = scsi_cmd_to_rq(cmd)->tag;
 	int err = 0;
 	struct ufs_hw_queue *hwq = NULL;
+
+	if (!ufshcd_scsi_cmd_allowed(cmd)) {
+		dev_warn_ratelimited(hba->dev, "read-only: refused SCSI command %#x\n",
+				     cmd->cmnd[0]);
+		/* write protected */
+		scsi_build_sense(cmd, 0, DATA_PROTECT, 0x27, 0);
+		scsi_done(cmd);
+		return 0;
+	}
 
 	switch (hba->ufshcd_state) {
 	case UFSHCD_STATE_OPERATIONAL:
@@ -3395,6 +3453,15 @@ static int ufshcd_exec_dev_cmd(struct ufs_hba *hba,
 
 	if (WARN_ON_ONCE(!cmd))
 		return -ENOMEM;
+
+	if (cmd_type == DEV_CMD_TYPE_QUERY &&
+	    !ufshcd_query_allowed(&hba->dev_cmd.query.request)) {
+		dev_warn_ratelimited(hba->dev, "read-only: refused query %#x idn %#x\n",
+				     hba->dev_cmd.query.request.upiu_req.opcode,
+				     hba->dev_cmd.query.request.upiu_req.idn);
+		err = -EPERM;
+		goto out;
+	}
 
 	tag = scsi_cmd_to_rq(cmd)->tag;
 
@@ -7801,6 +7868,10 @@ int ufshcd_exec_raw_upiu_cmd(struct ufs_hba *hba,
 	enum utp_ocs ocs_value;
 	u8 tm_f = req_upiu->header.tm_function;
 
+	/* composed by user space, not checked by ufshcd_query_allowed() */
+	if (IS_ENABLED(CONFIG_SCSI_UFS_READ_ONLY))
+		return -EPERM;
+
 	switch (msgcode) {
 	case UPIU_TRANSACTION_NOP_OUT:
 		cmd_type = DEV_CMD_TYPE_NOP;
@@ -7870,6 +7941,9 @@ int ufshcd_advanced_rpmb_req_handler(struct ufs_hba *hba, struct utp_upiu_req *r
 	u8 *ehs_data;
 	u16 ehs_len;
 	int ehs = (hba->capabilities & MASK_EHSLUTRD_SUPPORTED) ? 2 : 0;
+
+	if (IS_ENABLED(CONFIG_SCSI_UFS_READ_ONLY))
+		return -EPERM;
 
 	ufshcd_dev_man_lock(hba);
 
