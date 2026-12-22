@@ -14,6 +14,7 @@
 
 struct drm_bridge;
 struct mipi_dsi_host;
+struct platform_driver;
 
 #if IS_ENABLED(CONFIG_DRM_EXYNOS9610)
 int exynos9610_dpu_decon_stop(void);
@@ -36,5 +37,7 @@ exynos9610_dsim_link_bridge(struct mipi_dsi_host *host)
 	return NULL;
 }
 #endif
+
+extern struct platform_driver exynos9610_dsim_platform_driver;
 
 #endif /* __EXYNOS9610_DPU_H__ */

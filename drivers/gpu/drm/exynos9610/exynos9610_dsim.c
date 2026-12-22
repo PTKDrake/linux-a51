@@ -688,7 +688,6 @@ struct drm_bridge *exynos9610_dsim_link_bridge(struct mipi_dsi_host *host)
 
 	return dsim->link_bridge;
 }
-EXPORT_SYMBOL_GPL(exynos9610_dsim_link_bridge);
 
 static ssize_t exynos9610_dsim_link_write(struct file *file,
 					  const char __user *ubuf, size_t len,
@@ -1540,7 +1539,7 @@ static const struct of_device_id exynos9610_dsim_of_match[] = {
 };
 MODULE_DEVICE_TABLE(of, exynos9610_dsim_of_match);
 
-static struct platform_driver exynos9610_dsim_platform_driver = {
+struct platform_driver exynos9610_dsim_platform_driver = {
 	.probe = exynos9610_dsim_probe,
 	.remove = exynos9610_dsim_remove,
 	.driver = {
@@ -1548,8 +1547,3 @@ static struct platform_driver exynos9610_dsim_platform_driver = {
 		.of_match_table = exynos9610_dsim_of_match,
 	},
 };
-module_platform_driver(exynos9610_dsim_platform_driver);
-
-MODULE_AUTHOR("Exynos 9611 mainline port");
-MODULE_DESCRIPTION("Samsung Exynos 9610/9611 DSIM handoff driver");
-MODULE_LICENSE("GPL");

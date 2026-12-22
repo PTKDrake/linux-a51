@@ -358,6 +358,3 @@ int exynos9610_dsim_pll_params(u32 target_khz, u32 ref_khz,
 
 	return best_err == U32_MAX ? -EINVAL : 0;
 }
-
-MODULE_LICENSE("GPL");
-MODULE_DESCRIPTION("Samsung Exynos 9610/9611 MIPI DSI D-PHY timing");

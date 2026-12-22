@@ -565,7 +565,6 @@ int exynos9610_dpu_decon_stop(void)
 
 	return 0;
 }
-EXPORT_SYMBOL_GPL(exynos9610_dpu_decon_stop);
 
 int exynos9610_dpu_decon_start(void)
 {
@@ -621,7 +620,6 @@ int exynos9610_dpu_decon_start(void)
 
 	return 0;
 }
-EXPORT_SYMBOL_GPL(exynos9610_dpu_decon_start);
 
 static void exynos9610_dpu_check_reject(struct exynos9610_dpu *dpu,
 					const char *why,
@@ -1055,6 +1053,7 @@ static void exynos9610_dpu_remove(struct platform_device *pdev)
 	debugfs_remove_recursive(dpu->debugfs);
 
 	drm_dev_unplug(&dpu->drm);
+	exynos9610_dpu_instance = NULL;
 }
 
 static void exynos9610_dpu_shutdown(struct platform_device *pdev)
@@ -1111,7 +1110,28 @@ static struct platform_driver exynos9610_dpu_platform_driver = {
 		.pm = pm_ptr(&exynos9610_dpu_pm_ops),
 	},
 };
-module_platform_driver(exynos9610_dpu_platform_driver);
+
+/* DSIM first: its probe creates the panel that the DPU looks for. */
+static struct platform_driver * const exynos9610_drm_drivers[] = {
+#if IS_ENABLED(CONFIG_DRM_EXYNOS9610_DSIM)
+	&exynos9610_dsim_platform_driver,
+#endif
+	&exynos9610_dpu_platform_driver,
+};
+
+static int __init exynos9610_drm_init(void)
+{
+	return platform_register_drivers(exynos9610_drm_drivers,
+					 ARRAY_SIZE(exynos9610_drm_drivers));
+}
+module_init(exynos9610_drm_init);
+
+static void __exit exynos9610_drm_exit(void)
+{
+	platform_unregister_drivers(exynos9610_drm_drivers,
+				    ARRAY_SIZE(exynos9610_drm_drivers));
+}
+module_exit(exynos9610_drm_exit);
 
 MODULE_AUTHOR("Exynos 9611 mainline port");
 MODULE_DESCRIPTION("Samsung Exynos 9610/9611 DPU 2.0 DRM/KMS driver");

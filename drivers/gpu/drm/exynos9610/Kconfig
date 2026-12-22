@@ -15,10 +15,10 @@ config DRM_EXYNOS9610
 	  channel are reprogrammed to scan out a kernel framebuffer while
 	  DSIM and the panel keep running untouched.
 
-	  If M is selected the module will be called exynos9610_dpu.
+	  If M is selected the module will be called exynos9610_drm.
 
 config DRM_EXYNOS9610_DSIM
-	tristate "Samsung Exynos 9610/9611 DSIM (MIPI DSI master) support"
+	bool "Samsung Exynos 9610/9611 DSIM (MIPI DSI master) support"
 	depends on OF && ARM64 && DRM_EXYNOS9610
 	default DRM_EXYNOS9610
 	select DRM_MIPI_DSI
@@ -27,6 +27,4 @@ config DRM_EXYNOS9610_DSIM
 	  SoCs, in handoff mode: the Samsung boot loader initialises the link
 	  and the D-PHY, and this driver keeps that configuration while
 	  providing a MIPI DSI host for the panel driver, plus DCS read/write
-	  and link debug helpers.
-
-	  If M is selected the module will be called exynos9610_dsim.
+	  and link debug helpers.  It is part of the exynos9610_drm module.
