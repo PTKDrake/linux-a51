@@ -767,6 +767,29 @@ static void s3c2410wdt_wdt_disable_action(void *data)
 	s3c2410wdt_enable(data, false);
 }
 
+/* Counting, set to reset, and the PMU lets the reset through */
+static bool s3c2410wdt_is_armed(struct s3c2410_wdt *wdt)
+{
+	const struct s3c2410_wdt_variant *data = wdt->drv_data;
+	const u32 armed = S3C2410_WTCON_ENABLE | S3C2410_WTCON_RSTEN;
+	u32 val;
+
+	/* Only where the PMU gates are known; others keep their behaviour */
+	if (!(data->quirks & QUIRK_HAS_PMU_MASK_RESET) ||
+	    !(data->quirks & QUIRK_HAS_PMU_AUTO_DISABLE) || data->mask_reset_inv)
+		return false;
+	if ((readl(wdt->reg_base + S3C2410_WTCON) & armed) != armed)
+		return false;
+	if (regmap_read(wdt->pmureg, data->mask_reset_reg, &val) ||
+	    (val & BIT(data->mask_bit)))
+		return false;
+	if (regmap_read(wdt->pmureg, data->disable_reg, &val) ||
+	    (val & BIT(data->mask_bit)))
+		return false;
+
+	return true;
+}
+
 static int s3c2410wdt_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -879,11 +902,13 @@ static int s3c2410wdt_probe(struct platform_device *pdev)
 	/*
 	 * If "tmr_atboot" param is non-zero, start the watchdog right now. Also
 	 * set WDOG_HW_RUNNING bit, so that watchdog core can kick the watchdog.
+	 * The same goes for a watchdog the boot loader armed to catch a hang on
+	 * the way here: stopping it would leave a gap until user space opens it.
 	 *
 	 * If we're not enabling the watchdog, then ensure it is disabled if it
 	 * has been left running from the bootloader or other source.
 	 */
-	if (tmr_atboot) {
+	if (tmr_atboot || s3c2410wdt_is_armed(wdt)) {
 		dev_info(dev, "starting watchdog timer\n");
 		s3c2410wdt_start(&wdt->wdt_device);
 		set_bit(WDOG_HW_RUNNING, &wdt->wdt_device.status);
