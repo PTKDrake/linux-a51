@@ -404,6 +404,26 @@ static int ea8076_probe(struct mipi_dsi_device *dsi)
 	ctx->dsi = dsi;
 	ctx->brightness = EA8076_BRIGHTNESS_DEFAULT;
 
+	/*
+	 * The boot loader hands the panel over running, on a link whose HS clock
+	 * never stops.  A panel that is reset under a running HS clock does not
+	 * lock onto it again: it stays dark and sends no tearing effect.  So look
+	 * at the reset line before driving it, and leave a live panel alone.
+	 */
+	ctx->reset_gpio = devm_gpiod_get_optional(dev, "reset", GPIOD_ASIS);
+	if (IS_ERR(ctx->reset_gpio))
+		return dev_err_probe(dev, PTR_ERR(ctx->reset_gpio),
+				     "failed to get the reset GPIO\n");
+
+	if (ctx->reset_gpio) {
+		/* The pin controller reads the level whatever the direction */
+		ctx->prepared = !gpiod_get_value_cansleep(ctx->reset_gpio);
+		ret = gpiod_direction_output(ctx->reset_gpio, !ctx->prepared);
+		if (ret)
+			return dev_err_probe(dev, ret,
+					     "failed to drive the reset GPIO\n");
+	}
+
 	ctx->enable_gpio[0] = devm_gpiod_get_index_optional(dev, "enable", 0,
 							    GPIOD_OUT_HIGH);
 	if (IS_ERR(ctx->enable_gpio[0]))
@@ -415,11 +435,6 @@ static int ea8076_probe(struct mipi_dsi_device *dsi)
 	if (IS_ERR(ctx->enable_gpio[1]))
 		return dev_err_probe(dev, PTR_ERR(ctx->enable_gpio[1]),
 				     "failed to get the 3.0 V enable GPIO\n");
-
-	ctx->reset_gpio = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_HIGH);
-	if (IS_ERR(ctx->reset_gpio))
-		return dev_err_probe(dev, PTR_ERR(ctx->reset_gpio),
-				     "failed to get the reset GPIO\n");
 
 	dsi->lanes = 4;
 	dsi->format = MIPI_DSI_FMT_RGB888;
@@ -451,7 +466,8 @@ static int ea8076_probe(struct mipi_dsi_device *dsi)
 		return dev_err_probe(dev, ret, "failed to attach DSI device\n");
 	}
 
-	dev_info(dev, "EA8076 panel on %u lanes\n", dsi->lanes);
+	dev_info(dev, "EA8076 panel on %u lanes, %s\n", dsi->lanes,
+		 ctx->prepared ? "already running" : "off");
 
 	return 0;
 }
