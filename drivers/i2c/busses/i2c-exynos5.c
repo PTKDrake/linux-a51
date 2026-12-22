@@ -783,6 +783,10 @@ static void exynos5_i2c_message_start(struct exynos5_i2c *i2c, int stop)
 
 		int_en |= (HSI2C_INT_RX_ALMOSTFULL_EN |
 			HSI2C_INT_TRAILING_EN);
+
+		/* Bytes left by an aborted read would shift every later one. */
+		while (HSI2C_RX_FIFO_LVL(readl(i2c->regs + HSI2C_FIFO_STATUS)))
+			readl(i2c->regs + HSI2C_RX_DATA);
 	} else {
 		i2c_ctl |= HSI2C_TXCHON;
 
