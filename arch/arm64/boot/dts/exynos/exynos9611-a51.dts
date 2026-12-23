@@ -699,7 +699,7 @@
 		compatible = "realtek,rt5665";
 		reg = <0x1b>;
 		#sound-dai-cells = <1>;
-		/* Its interrupt is gpa1-2; left out until headset detection is tested. */
+		interrupts-extended = <&gpa1 2 IRQ_TYPE_EDGE_BOTH>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&codec_irq>;
 		AVDD-supply = <&l40_reg>;
@@ -1219,6 +1219,8 @@
 					    "IN4P", "Sub Mic",
 					    "IN4N", "Sub Mic";
 		simple-audio-card,pin-switches = "Main Mic", "Sub Mic";
+		/* reports the headphone socket */
+		simple-audio-card,aux-devs = <&rt5665>;
 		#address-cells = <1>;
 		#size-cells = <0>;
 
