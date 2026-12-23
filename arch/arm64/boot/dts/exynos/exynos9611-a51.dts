@@ -1100,13 +1100,10 @@
 };
 
 /*
- * GPU DVFS.  These are this chip's own G3D ASV voltages, read live from the
- * running vendor kernel:
- *
- *   /sys/devices/platform/11500000.mali/asv_table
- *
- * The vendor kernel picks the table from the chip's ASV group, so these are
- * calibrated values for this A51 rather than placeholders.
+ * GPU DVFS.  Every chip needs its own voltages, by its ASV group.  The clock
+ * driver takes them from the boot chain's tables; the ones here are those of
+ * the most demanding group (ECT dvfs_g3d, version 3, group 0), for the case
+ * that it cannot.
  */
 / {
 	gpu_opp_table: opp-table-gpu {
@@ -1115,49 +1112,54 @@
 
 		opp-1053000000 {
 			opp-hz = /bits/ 64 <1053000000>;
-			opp-microvolt = <993750>;
+			opp-microvolt = <1100000>;
 		};
 		opp-949000000 {
 			opp-hz = /bits/ 64 <949000000>;
-			opp-microvolt = <900000>;
+			opp-microvolt = <993750>;
 		};
 		opp-839000000 {
 			opp-hz = /bits/ 64 <839000000>;
-			opp-microvolt = <818750>;
+			opp-microvolt = <912500>;
 		};
 		opp-764000000 {
 			opp-hz = /bits/ 64 <764000000>;
-			opp-microvolt = <775000>;
+			opp-microvolt = <862500>;
 		};
 		opp-683000000 {
 			opp-hz = /bits/ 64 <683000000>;
-			opp-microvolt = <737500>;
+			opp-microvolt = <812500>;
 		};
 		opp-572000000 {
 			opp-hz = /bits/ 64 <572000000>;
-			opp-microvolt = <687500>;
+			opp-microvolt = <762500>;
 		};
 		opp-546000000 {
 			opp-hz = /bits/ 64 <546000000>;
-			opp-microvolt = <681250>;
+			opp-microvolt = <750000>;
 		};
 		opp-455000000 {
 			opp-hz = /bits/ 64 <455000000>;
-			opp-microvolt = <643750>;
+			opp-microvolt = <712500>;
 		};
 		opp-385000000 {
 			opp-hz = /bits/ 64 <385000000>;
-			opp-microvolt = <618750>;
+			opp-microvolt = <681250>;
 		};
 		opp-338000000 {
 			opp-hz = /bits/ 64 <338000000>;
-			opp-microvolt = <606250>;
+			opp-microvolt = <668750>;
 		};
 		opp-260000000 {
 			opp-hz = /bits/ 64 <260000000>;
-			opp-microvolt = <581250>;
+			opp-microvolt = <637500>;
 		};
 	};
+};
+
+&gpu_clk {
+	operating-points-v2 = <&gpu_opp_table>;
+	memory-region = <&ect_mem>;
 };
 
 &gpu {

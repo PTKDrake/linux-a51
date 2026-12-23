@@ -11,16 +11,22 @@
  * runtime PM reference before touching any register.  The mapping must cover
  * the whole CMU block: the bus mux lives at +0x1004 and the divider at +0x1800,
  * beyond the first 4 KiB page.
+ *
+ * It also gives the GPU's operating points the voltages this chip was graded
+ * for, before the GPU, a consumer of this clock, reads them.
  */
 
+#include <linux/bitfield.h>
 #include <linux/clk-provider.h>
 #include <linux/delay.h>
 #include <linux/io.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/of_address.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
 #include <linux/slab.h>
+#include <linux/unaligned.h>
 
 #define G3D_FIN_HZ		26000000UL
 #define G3D_BOOT_HZ		260000000UL
@@ -231,6 +237,184 @@ static const struct clk_ops g3d_clk_ops = {
 	.set_rate		= g3d_clk_set_rate,
 };
 
+/*
+ * The boot chain leaves the vendor's parameter block (ECT) in memory.  Its ASV
+ * part lists, per domain and table version, a voltage for every level and
+ * every group of chips; two eFuse words say which group and version this is.
+ */
+#define G3D_ASV_EFUSE		0x10009000
+#define G3D_ASV_GROUP		0x4
+#define G3D_ASV_VERSION		0xc
+#define G3D_ASV_STEP_UV		6250
+#define G3D_ASV_MIN_UV		500000
+#define G3D_ASV_MAX_UV		1200000
+
+struct g3d_ect {
+	const u8 *data;
+	u32 size;
+};
+
+static u32 g3d_ect_u32(const struct g3d_ect *ect, u32 off)
+{
+	if (off > ect->size - 4)
+		return 0;
+
+	return get_unaligned_le32(ect->data + off);
+}
+
+/* An entry is {name length, name, padded with at least one 0, offset}. */
+static u32 g3d_ect_find(const struct g3d_ect *ect, u32 pos, u32 num,
+			const char *name)
+{
+	u32 i, len;
+
+	for (i = 0; i < num && i < 32; i++) {
+		len = g3d_ect_u32(ect, pos);
+		pos += 4;
+		if (len > 64 || pos + len > ect->size)
+			return 0;
+		if (len == strlen(name) && !memcmp(ect->data + pos, name, len))
+			return g3d_ect_u32(ect, pos + ((len + 4) & ~3));
+		pos += ((len + 4) & ~3) + 4;
+	}
+
+	return 0;
+}
+
+static int g3d_set_opp_voltage(struct device_node *np, u32 uv)
+{
+	struct property *prop;
+	__be32 *val;
+
+	/* the device tree keeps both for good */
+	prop = kzalloc(sizeof(*prop), GFP_KERNEL);
+	val = kmalloc(sizeof(*val), GFP_KERNEL);
+	if (!prop || !val) {
+		kfree(prop);
+		kfree(val);
+		return -ENOMEM;
+	}
+	*val = cpu_to_be32(uv);
+	prop->name = "opp-microvolt";
+	prop->length = sizeof(*val);
+	prop->value = val;
+
+	return of_update_property(np, prop);
+}
+
+static int g3d_apply_voltages(struct device *dev, const struct g3d_ect *ect,
+			      struct device_node *opps, u32 group, u32 version)
+{
+	u32 asv, dom, ngroup, nlevel, ntable, size, tbl, steps = 0, best = 0, i;
+
+	if (memcmp(ect->data, "PARA", 4))
+		return -ENOENT;
+	asv = g3d_ect_find(ect, 16, g3d_ect_u32(ect, 12), "ASV");
+	if (!asv)
+		return -ENOENT;
+	dom = g3d_ect_find(ect, asv + 12, g3d_ect_u32(ect, asv + 8), "dvfs_g3d");
+	if (!dom)
+		return -ENOENT;
+
+	/* {groups, levels, tables, MHz of every level}, then the tables */
+	dom += asv;
+	ngroup = g3d_ect_u32(ect, dom);
+	nlevel = g3d_ect_u32(ect, dom + 4);
+	ntable = g3d_ect_u32(ect, dom + 8);
+	if (group >= ngroup || ngroup > 64 || !nlevel || nlevel > 64)
+		return -EINVAL;
+
+	/* {version, boot, resume, enable[levels], step[levels][groups]} */
+	size = 12 + 4 * nlevel + ALIGN(nlevel * ngroup, 4);
+	tbl = dom + 12 + 4 * nlevel;
+	for (i = 0; i < ntable && tbl + size <= ect->size; i++, tbl += size) {
+		u32 v = g3d_ect_u32(ect, tbl);
+
+		if (v > version || (steps && v < best))
+			continue;
+		best = v;
+		steps = tbl + 12 + 4 * nlevel;
+	}
+	if (!steps)
+		return -ENOENT;
+
+	for_each_available_child_of_node_scoped(opps, np) {
+		u64 hz;
+		u32 uv;
+		int ret;
+
+		if (of_property_read_u64(np, "opp-hz", &hz))
+			continue;
+		for (i = 0; i < nlevel; i++)
+			if (g3d_ect_u32(ect, dom + 12 + 4 * i) * 1000000ULL == hz)
+				break;
+		if (i == nlevel) {
+			dev_warn(dev, "no voltage for %llu Hz\n", hz);
+			continue;
+		}
+		uv = ect->data[steps + i * ngroup + group] * G3D_ASV_STEP_UV;
+		if (uv < G3D_ASV_MIN_UV || uv > G3D_ASV_MAX_UV)
+			return -ERANGE;
+		ret = g3d_set_opp_voltage(np, uv);
+		if (ret)
+			return ret;
+	}
+	dev_info(dev, "GPU voltages of chip group %u, table %u\n", group, best);
+
+	return 0;
+}
+
+static int g3d_init_voltages(struct device *dev)
+{
+	struct device_node *opps __free(device_node) =
+		of_parse_phandle(dev->of_node, "operating-points-v2", 0);
+	struct device_node *mem __free(device_node) =
+		of_parse_phandle(dev->of_node, "memory-region", 0);
+	void __iomem *efuse, *io;
+	struct g3d_ect ect;
+	struct resource res;
+	u32 word, version;
+	u8 *data;
+	int group, ret;
+
+	if (!opps || !mem)
+		return 0;
+
+	efuse = ioremap(G3D_ASV_EFUSE, 0x10);
+	if (!efuse)
+		return -ENOMEM;
+	word = readl(efuse + G3D_ASV_GROUP);
+	version = FIELD_GET(GENMASK(6, 0), readl(efuse + G3D_ASV_VERSION));
+	iounmap(efuse);
+	/* the second field corrects the first, with a sign */
+	group = FIELD_GET(GENMASK(3, 0), word) +
+		sign_extend32(FIELD_GET(GENMASK(7, 4), word), 3);
+	if (group < 0)
+		return -ERANGE;
+
+	ret = of_address_to_resource(mem, 0, &res);
+	if (ret)
+		return ret;
+	ect.size = resource_size(&res);
+	if (ect.size < 16)
+		return -EINVAL;
+	io = ioremap(res.start, ect.size);
+	if (!io)
+		return -ENOMEM;
+	data = kvmalloc(ect.size, GFP_KERNEL);
+	if (data) {
+		memcpy_fromio(data, io, ect.size);
+		ect.data = data;
+		ret = g3d_apply_voltages(dev, &ect, opps, group, version);
+		kvfree(data);
+	} else {
+		ret = -ENOMEM;
+	}
+	iounmap(io);
+
+	return ret;
+}
+
 static int exynos9610_g3d_clk_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -252,6 +436,11 @@ static int exynos9610_g3d_clk_probe(struct platform_device *pdev)
 	mutex_init(&g3d->lock);
 	of_property_read_u32(dev->of_node, "clock-frequency", &boot_hz);
 	g3d->rate = boot_hz;
+
+	/* the device tree's own voltages are enough for any chip */
+	ret = g3d_init_voltages(dev);
+	if (ret)
+		dev_warn(dev, "no voltages for this chip: %d\n", ret);
 
 	init.name = "g3d";
 	init.ops = &g3d_clk_ops;
