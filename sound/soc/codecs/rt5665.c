@@ -1214,7 +1214,24 @@ static int rt5665_set_jack_detect(struct snd_soc_component *component,
 
 	rt5665->hs_jack = hs_jack;
 
+	/* a plug that is in already makes no interrupt */
+	if (hs_jack && rt5665->pdata.jd_src != RT5665_JD_NULL)
+		mod_delayed_work(system_power_efficient_wq,
+				 &rt5665->jack_detect_work,
+				 msecs_to_jiffies(250));
+
 	return 0;
+}
+
+static int rt5665_get_jack_type(struct snd_soc_component *component)
+{
+	struct rt5665_priv *rt5665 = snd_soc_component_get_drvdata(component);
+
+	if (rt5665->pdata.jd_src == RT5665_JD_NULL ||
+	    !to_i2c_client(component->dev)->irq)
+		return 0;
+
+	return SND_JACK_HEADSET;
 }
 
 static void rt5665_jack_detect_handler(struct work_struct *work)
@@ -4398,6 +4415,8 @@ static void rt5665_remove(struct snd_soc_component *component)
 {
 	struct rt5665_priv *rt5665 = snd_soc_component_get_drvdata(component);
 
+	cancel_delayed_work_sync(&rt5665->jack_detect_work);
+	cancel_delayed_work_sync(&rt5665->jd_check_work);
 	regmap_write(rt5665->regmap, RT5665_RESET, 0);
 }
 
@@ -4406,6 +4425,8 @@ static int rt5665_suspend(struct snd_soc_component *component)
 {
 	struct rt5665_priv *rt5665 = snd_soc_component_get_drvdata(component);
 
+	cancel_delayed_work_sync(&rt5665->jack_detect_work);
+	cancel_delayed_work_sync(&rt5665->jd_check_work);
 	regcache_cache_only(rt5665->regmap, true);
 	regcache_mark_dirty(rt5665->regmap);
 	return 0;
@@ -4414,9 +4435,18 @@ static int rt5665_suspend(struct snd_soc_component *component)
 static int rt5665_resume(struct snd_soc_component *component)
 {
 	struct rt5665_priv *rt5665 = snd_soc_component_get_drvdata(component);
+	int ret;
 
 	regcache_cache_only(rt5665->regmap, false);
-	return regcache_sync(rt5665->regmap);
+	ret = regcache_sync(rt5665->regmap);
+
+	/* the plug may have changed in the meantime */
+	if (rt5665->hs_jack)
+		mod_delayed_work(system_power_efficient_wq,
+				 &rt5665->jack_detect_work,
+				 msecs_to_jiffies(250));
+
+	return ret;
 }
 #else
 #define rt5665_suspend NULL
@@ -4540,6 +4570,7 @@ static const struct snd_soc_component_driver soc_component_dev_rt5665 = {
 	.set_sysclk		= rt5665_set_component_sysclk,
 	.set_pll		= rt5665_set_component_pll,
 	.set_jack		= rt5665_set_jack_detect,
+	.get_jack_type		= rt5665_get_jack_type,
 	.use_pmdown_time	= 1,
 	.endianness		= 1,
 };
