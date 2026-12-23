@@ -15,7 +15,7 @@ The ABOX audio DSP boots under its SysMMU and a playback-only ALSA card is
 wired to the RT5665 headphone path, but audible output was never verified;
 the speaker amplifier and capture paths are not implemented.
 
-![Weston desktop with Xwayland, htop and a Wayland terminal](screenshots/a51-desktop.png)
+![Weston desktop with Xwayland, htop and a Wayland terminal](https://raw.githubusercontent.com/baoanh1123/linux-a51/7961f73996236609f4a063e79384efaaa22a9b9f/screenshots/a51-desktop.png)
 
 *Weston with Xwayland: `htop` is an X11 client, the window next to it is a
 native Wayland one, both composited on the GPU at 60 fps on the 1080x2400
@@ -25,7 +25,7 @@ panel.*
 
 | Sway | Phosh |
 |---|---|
-| <img src="screenshots/a51-sway-glmark.png" width="300"> | <img src="screenshots/a51-phosh.png" width="300"> |
+| <img src="https://raw.githubusercontent.com/baoanh1123/linux-a51/7961f73996236609f4a063e79384efaaa22a9b9f/screenshots/a51-sway-glmark.png" width="300"> | <img src="https://raw.githubusercontent.com/baoanh1123/linux-a51/7961f73996236609f4a063e79384efaaa22a9b9f/screenshots/a51-phosh.png" width="300"> |
 | *Sway tiling `foot` next to `glmark2`, rendering a textured scene on the Mali-G72 through panfrost.* | *Phosh on the phone, with the blurred, translucent shell drawn by the GPU.* |
 
 
