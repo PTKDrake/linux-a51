@@ -20,6 +20,7 @@
  * requests a shadow update, so the kernel framebuffer is what the panel shows.
  */
 
+#include <linux/aperture.h>
 #include <linux/debugfs.h>
 #include <linux/delay.h>
 #include <linux/io.h>
@@ -1016,6 +1017,15 @@ static int exynos9610_dpu_probe(struct platform_device *pdev)
 	drm_mode_config_reset(drm);
 
 	exynos9610_dpu_report_live_state(dpu);
+
+	/*
+	 * Everything that can defer is behind us: take the screen from the
+	 * driver of the boot loader's framebuffer.
+	 */
+	ret = aperture_remove_all_conflicting_devices(exynos9610_dpu_driver.name);
+	if (ret)
+		return dev_err_probe(drm->dev, ret,
+				     "failed to remove the boot framebuffer\n");
 
 	ret = drm_dev_register(drm, 0);
 	if (ret)
