@@ -192,7 +192,7 @@ static int s2mpu09_buck_set_voltage_sel(struct regulator_dev *rdev,
 {
 	struct s2mpu09_regulator *reg = rdev_get_drvdata(rdev);
 
-	dev_info(rdev_get_dev(rdev), "set BUCK vsel=%u\n", sel);
+	dev_dbg(rdev_get_dev(rdev), "set BUCK vsel=%u\n", sel);
 
 	return s2mpu09_write_reg(reg, reg->volt_reg, sel);
 }

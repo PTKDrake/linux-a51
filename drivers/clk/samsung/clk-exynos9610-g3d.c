@@ -185,7 +185,7 @@ static int g3d_clk_set_rate_locked(struct exynos9610_g3d_clk *g3d,
 		return -EIO;
 
 	g3d->rate = r->rate;
-	pr_info("g3d-clk: %lu Hz (M=%u P=%u S=%u)\n",
+	pr_debug("g3d-clk: %lu Hz (M=%u P=%u S=%u)\n",
 		r->rate, r->m, r->p, r->s);
 
 	return 0;
