@@ -117,6 +117,9 @@
 #define CPUCL_ASV_EFUSE		0x10009000
 #define CPUCL_ASV_MODIFY_MASK	GENMASK(7, 4)
 #define CPUCL_ASV_LITTLE_SHIFT	16
+/* Version of the voltage tables this chip was graded for. */
+#define CPUCL_ASV_VERSION	0x1000900c
+#define CPUCL_ASV_VERSION_MASK	GENMASK(6, 0)
 
 /* S2MPU09 buck layout, from mfd/samsung/s2mpu09-regulator.h. */
 #define CPUCL_BUCK_MIN_UV	300000
@@ -899,6 +902,37 @@ static int cpucl_asv_group(unsigned int cluster)
 }
 
 /*
+ * The ASV block has one table per version.  Of those that are not newer than
+ * the chip's own version, the newest counts: that is what the vendor kernel
+ * shows as this chip's voltages.
+ */
+static int cpucl_asv_table(unsigned int first, unsigned int size,
+			   unsigned int ntable, unsigned int *off)
+{
+	unsigned int i, chip, best = 0;
+	void __iomem *efuse;
+	int ret = -ENOENT;
+
+	efuse = ioremap(CPUCL_ASV_VERSION, 4);
+	if (!efuse)
+		return -ENOMEM;
+	chip = FIELD_GET(CPUCL_ASV_VERSION_MASK, readl(efuse));
+	iounmap(efuse);
+
+	for (i = 0; i < ntable && first + size <= CPUCL_ECT_SIZE; i++, first += size) {
+		unsigned int version = readl(cpucl_ect_base + first);
+
+		if (version > chip || (!ret && version < best))
+			continue;
+		best = version;
+		*off = first;
+		ret = 0;
+	}
+
+	return ret;
+}
+
+/*
  * Build the operating points of a cluster from the vendor tables: frequencies
  * from the DVFS block, the voltage this chip needs for each of them from the
  * ASV block.  The cluster is identified by its PLL address so a rename or a
@@ -982,11 +1016,9 @@ static int cpucl_ect_table(struct exynos9610_cpucl *c)
 
 	/*
 	 * The domain holds level_list[] (MHz) followed, for every table, by
-	 * {version, boot, resume, level_en[], voltages_step[]}.  Use the first
-	 * table: it is the ASV-group table, and its column for this chip
-	 * reproduces the voltage the boot chain programmed.
-	 */
-	/*
+	 * {version, boot, resume, level_en[], voltages_step[]}, padded to
+	 * 32 bits.
+	 *
 	 * The two blocks have to describe the same levels, in the same order.
 	 * They do not always agree to the kHz (the ASV list carries the nominal
 	 * rate, e.g. 1560 MHz where the DVFS block has 1508 MHz), so compare
@@ -1001,7 +1033,14 @@ static int cpucl_ect_table(struct exynos9610_cpucl *c)
 			return -EINVAL;
 	}
 
-	asv_steps = asv_blk + asv_dom + 12 + 4 * nlev_asv + 12 + 4 * nlev_asv;
+	ret = cpucl_asv_table(asv_blk + asv_dom + 12 + 4 * nlev_asv,
+			      12 + 4 * nlev_asv + ALIGN(nlev_asv * ngroup, 4),
+			      ntable, &asv_steps);
+	if (ret) {
+		dev_info(c->dev, "ect: no ASV table for this chip\n");
+		return ret;
+	}
+	asv_steps += 12 + 4 * nlev_asv;
 
 	khz = kcalloc(nlev_dvfs, sizeof(*khz), GFP_KERNEL);
 	uv = kcalloc(nlev_dvfs, sizeof(*uv), GFP_KERNEL);
