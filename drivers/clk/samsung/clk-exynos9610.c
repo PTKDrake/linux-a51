@@ -98,9 +98,13 @@
 #define MUX_CMGP_ADC			0x1000
 #define MUX_CMGP_I2C			0x1004
 #define MUX_CMGP_USI00			0x1008
+#define MUX_CMGP_USI01			0x100c
+#define MUX_CMGP_USI02			0x1010
 #define DIV_CMGP_ADC			0x1800
 #define DIV_CMGP_I2C			0x1804
 #define DIV_CMGP_USI00			0x1808
+#define DIV_CMGP_USI01			0x180c
+#define DIV_CMGP_USI02			0x1810
 
 #define MUX_FSYS_BUS_USER		0x0100
 #define MUX_FSYS_MMC_CARD_USER		0x0120
@@ -119,6 +123,7 @@
 #define GATE_CMGP_SYSREG_PCLK		0x2074
 #define QCH_CMGP_ADC_S0			0x3004
 #define QCH_CMGP_I2C			0x3014
+#define QCH_CMGP_USI02			0x304c
 
 #define DLL_APM_N_DCO			0x0004
 #define DLL_APM_N_DCO_MASK		GENMASK(13, 0)
@@ -799,6 +804,11 @@ static const struct samsung_mux_clock exynos9610_cmgp_mux_clks[] __initconst = {
 	      MUX_CMGP_I2C, 0, 1, 0, CLK_GET_RATE_NOCACHE),
 	MUX_F(CLK_CMGP_MUX_USI00, "mux_cmgp_usi00", cmgp_mux_usi00_p,
 	      MUX_CMGP_USI00, 0, 1, 0, CLK_MUX_READ_ONLY),
+	/* USI01 is the bus of the sensor hub, USI02 that of the NFC chip. */
+	MUX_F(CLK_CMGP_MUX_USI01, "mux_cmgp_usi01", cmgp_mux_usi00_p,
+	      MUX_CMGP_USI01, 0, 1, 0, CLK_GET_RATE_NOCACHE),
+	MUX_F(CLK_CMGP_MUX_USI02, "mux_cmgp_usi02", cmgp_mux_usi00_p,
+	      MUX_CMGP_USI02, 0, 1, 0, CLK_GET_RATE_NOCACHE),
 };
 
 static const struct samsung_div_clock exynos9610_cmgp_div_clks[] __initconst = {
@@ -806,6 +816,10 @@ static const struct samsung_div_clock exynos9610_cmgp_div_clks[] __initconst = {
 	      DIV_CMGP_I2C, 0, 4, 0, CLK_GET_RATE_NOCACHE),
 	DIV_F(CLK_CMGP_DIV_USI00, "div_clk_cmgp_usi00", "mux_cmgp_usi00",
 	      DIV_CMGP_USI00, 0, 4, 0, CLK_DIVIDER_READ_ONLY),
+	DIV_F(CLK_CMGP_DIV_USI01, "div_clk_cmgp_usi01", "mux_cmgp_usi01",
+	      DIV_CMGP_USI01, 0, 4, 0, CLK_GET_RATE_NOCACHE),
+	DIV_F(CLK_CMGP_DIV_USI02, "div_clk_cmgp_usi02", "mux_cmgp_usi02",
+	      DIV_CMGP_USI02, 0, 4, 0, CLK_GET_RATE_NOCACHE),
 	DIV_F(CLK_CMGP_DIV_ADC, "div_clk_cmgp_adc", "gout_clkcmu_cmgp_bus",
 	      DIV_CMGP_ADC, 0, 4, 0, CLK_DIVIDER_READ_ONLY),
 };
@@ -1661,6 +1675,9 @@ static void __init exynos9610_cmu_cmgp_init(struct device_node *np)
 	if (exynos9610_register_qch(ctx, CLK_CMGP_I2C_QCH, "qch_cmgp_i2c",
 				    "div_clk_cmgp_i2c", QCH_CMGP_I2C))
 		pr_err("%s: failed to register CMGP I2C QCH gate\n", __func__);
+	if (exynos9610_register_qch(ctx, CLK_CMGP_USI02_QCH, "qch_cmgp_usi02",
+				    "div_clk_cmgp_usi02", QCH_CMGP_USI02))
+		pr_err("%s: failed to register CMGP USI02 QCH gate\n", __func__);
 	if (exynos9610_register_qch(ctx, CLK_CMGP_ADC_QCH, "qch_cmgp_adc_s0",
 				    "div_clk_cmgp_adc", QCH_CMGP_ADC_S0))
 		pr_err("%s: failed to register CMGP ADC QCH gate\n", __func__);
