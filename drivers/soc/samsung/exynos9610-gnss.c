@@ -112,11 +112,11 @@ struct gnss_frame_header {
 	__le16 seq;
 	__le16 cfg;
 	__le16 len;		/* header and data, without padding */
-	__le16 reserved1;
 	u8 ch;
 	u8 ch_seq;
-	__le16 reserved2;
+	__le16 reserved;
 } __packed;
+static_assert(sizeof(struct gnss_frame_header) == 12);
 
 /* The vendor's user space interface */
 #define GNSS_IOCTL_RESET		_IO('K', 0x00)
