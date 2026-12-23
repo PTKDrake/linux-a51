@@ -30,6 +30,7 @@
 #include <linux/debugfs.h>
 #include <linux/delay.h>
 #include <linux/io.h>
+#include <linux/iopoll.h>
 #include <linux/module.h>
 #include <linux/moduleparam.h>
 #include <linux/mutex.h>
@@ -54,7 +55,14 @@
 
 /* CMU_G3D registers. */
 #define CMU_G3D_QCH_G3D		0x301c
+#define CMU_G3D_SWITCH_USER	0x0100
+#define CMU_G3D_SWITCH_USER_ON	BIT(4)	/* 0: the 26 MHz oscillator */
 #define CMU_G3D_PLL_CON0	0x0120
+#define CMU_G3D_PLL_ENABLE	BIT(31)
+#define CMU_G3D_PLL_STABLE	BIT(29)
+#define CMU_G3D_MUX_BUSD	0x1004
+#define CMU_G3D_MUX_BUSD_USER	BIT(0)	/* 0: PLL_G3D */
+#define CMU_G3D_MUX_BUSD_BUSY	BIT(16)
 
 #define G3D_ON_MASK		0xfu
 #define G3D_OFF_QCH		0x2u
@@ -127,14 +135,16 @@ static bool g3d_is_off;
  * are written explicitly by the on/off sequences.
  */
 static struct g3d_reg g3d_saved[] = {
-	{ .off = 0x0100 },	/* PLL_CON0_MUX_CLKCMU_G3D_SWITCH_USER */
-	{ .off = 0x0120 },	/* PLL_CON0_PLL_G3D */
+	/* These three in this order, g3d_restore_state() counts on it. */
+	{ .off = CMU_G3D_SWITCH_USER },	/* PLL_CON0_MUX_CLKCMU_G3D_SWITCH_USER */
+	{ .off = CMU_G3D_PLL_CON0 },	/* PLL_CON0_PLL_G3D */
+	{ .off = CMU_G3D_MUX_BUSD },	/* CLK_CON_MUX_MUX_CLK_G3D_BUSD */
+	{ .off = 0x0000 },	/* PLL_LOCKTIME_PLL_G3D */
 	{ .off = 0x0124 },	/* PLL_CON1_PLL_G3D */
 	{ .off = 0x0128 },	/* PLL_CON2_PLL_G3D */
 	{ .off = 0x0130 },	/* PLL_CON4_PLL_G3D */
 	{ .off = 0x0800 },	/* G3D_CMU_G3D_CONTROLLER_OPTION */
 	{ .off = 0x0820 },	/* G3D_SHORTSTOP */
-	{ .off = 0x1004 },	/* CLK_CON_MUX_MUX_CLK_G3D_BUSD */
 	{ .off = 0x1804 },	/* CLK_CON_DIV_DIV_CLK_G3D_BUSP */
 	{ .off = 0x3010 },	/* QCH_CON_BTM_G3D_QCH */
 	{ .off = 0x3014 },	/* QCH_CON_BUSIF_HPMG3D_QCH */
@@ -185,12 +195,45 @@ static void g3d_save_state(void)
 	}
 }
 
-static void g3d_restore_state(void)
+static int g3d_mux_set(u32 val)
 {
-	unsigned int i;
+	writel(val & ~CMU_G3D_MUX_BUSD_BUSY, cmu_g3d + CMU_G3D_MUX_BUSD);
 
-	for (i = 0; i < ARRAY_SIZE(g3d_saved); i++)
+	return readl_poll_timeout(cmu_g3d + CMU_G3D_MUX_BUSD, val,
+				  !(val & CMU_G3D_MUX_BUSD_BUSY), 1, 1000);
+}
+
+/*
+ * The GPU runs from the oscillator until the PLL has locked: at P=26 that
+ * takes 150 us, and the first GPU access on an unlocked PLL is a SError.
+ */
+static int g3d_restore_state(void)
+{
+	u32 user = g3d_saved[0].val, pll = g3d_saved[1].val;
+	u32 mux = g3d_saved[2].val;
+	unsigned int i;
+	int ret;
+
+	writel(user & ~CMU_G3D_SWITCH_USER_ON, cmu_g3d + CMU_G3D_SWITCH_USER);
+	ret = g3d_mux_set(mux | CMU_G3D_MUX_BUSD_USER);
+	if (ret)
+		return ret;
+
+	for (i = 3; i < ARRAY_SIZE(g3d_saved); i++)
 		writel_relaxed(g3d_saved[i].val, g3d_saved[i].base + g3d_saved[i].off);
+
+	writel(pll & ~CMU_G3D_PLL_STABLE, cmu_g3d + CMU_G3D_PLL_CON0);
+	if (pll & CMU_G3D_PLL_ENABLE) {
+		ret = readl_poll_timeout(cmu_g3d + CMU_G3D_PLL_CON0, pll,
+					 pll & CMU_G3D_PLL_STABLE, 5, 2000);
+		if (ret) {
+			pr_err("exynos9610-g3d: PLL not locked, CON0=%#x\n", pll);
+			return ret;
+		}
+	}
+
+	writel(user, cmu_g3d + CMU_G3D_SWITCH_USER);
+	return g3d_mux_set(mux);
 }
 
 /*
@@ -243,7 +286,9 @@ static int g3d_power_on(void)
 	if (smc)
 		pr_warn("exynos9610-g3d: TZPC restore SMC returned %ld\n", smc);
 
-	g3d_restore_state();
+	ret = g3d_restore_state();
+	if (ret)
+		return ret;
 	g3d_update(cmu_g3d, CMU_G3D_QCH_G3D, 0x7, G3D_ON_QCH);
 
 	return 0;
