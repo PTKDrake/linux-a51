@@ -132,6 +132,20 @@ config EXYNOS9610_DISPAUD_PD
 	  Power up the audio DSP power domain at boot.  CMU_DISPAUD, the ABOX
 	  registers and the ABOX SRAM are unreachable while the domain is off.
 
+config EXYNOS9610_GNSS
+	tristate "Exynos 9610 GNSS receiver"
+	depends on ARCH_EXYNOS || COMPILE_TEST
+	depends on ARM64 && NET
+	select MFD_SYSCON
+	help
+	  Start the satellite receiver inside the Exynos 9610 and 9611 and
+	  carry its messages, as /dev/gnss_ipc.  Its firmware and the
+	  protocol are in Samsung's gpsd, which has to run in user space to
+	  get a position.
+
+	  To compile this driver as a module, choose M here: the module will
+	  be called exynos9610-gnss.
+
 config EXYNOS9610_ABOX
 	tristate "Exynos 9610 ABOX audio"
 	depends on ARCH_EXYNOS || COMPILE_TEST
