@@ -32,6 +32,20 @@ config AMD_MBV_BRAM_REMOTEPROC
 
 	  If unsure, say N.
 
+config EXYNOS9610_MODEM
+	tristate "Exynos 9610 cellular modem"
+	depends on ARCH_EXYNOS || COMPILE_TEST
+	depends on ARM64 && NET && OF
+	select MFD_SYSCON
+	help
+	  Load and start the cellular modem inside the Exynos 9610 and 9611
+	  and carry its messages, as /dev/umts_*.  Its firmware is Samsung's
+	  and comes with the phone.  The modem stays off until it is started
+	  through /sys/class/remoteproc.
+
+	  To compile this driver as a module, choose M here: the module will
+	  be called exynos9610_modem.
+
 config IMX_REMOTEPROC
 	tristate "i.MX remoteproc support"
 	depends on ARCH_MXC

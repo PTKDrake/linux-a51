@@ -1,0 +1,81 @@
+# SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/remoteproc/samsung,exynos9610-modem.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Samsung Exynos9610 cellular modem
+
+maintainers:
+  - PTKDrake <PTKDrake@users.noreply.github.com>
+
+description:
+  The cellular modem inside the Exynos 9610 and 9611. It runs signed firmware
+  from a part of the main memory and talks to the application processor
+  through that memory and a mailbox.
+
+properties:
+  compatible:
+    const: samsung,exynos9610-modem
+
+  reg:
+    maxItems: 3
+
+  reg-names:
+    items:
+      - const: mailbox
+      - const: start
+      - const: otp
+
+  interrupts:
+    maxItems: 2
+
+  interrupt-names:
+    items:
+      - const: mailbox
+      - const: watchdog
+
+  firmware-name:
+    maxItems: 1
+
+  memory-region:
+    maxItems: 1
+    description: 138 MiB below 4 GiB, seen by the modem at 0x40000000
+
+  samsung,board-revision:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    maximum: 255
+    description: Revision of the board as the firmware knows it
+
+  samsung,sim-slots:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    minimum: 1
+    maximum: 4
+    default: 1
+
+required:
+  - compatible
+  - reg
+  - reg-names
+  - interrupts
+  - interrupt-names
+  - firmware-name
+  - memory-region
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+    remoteproc@11920000 {
+        compatible = "samsung,exynos9610-modem";
+        reg = <0x11920000 0x180>, <0x14000000 0x4>, <0x1000a034 0x8>;
+        reg-names = "mailbox", "start", "otp";
+        interrupts = <GIC_SPI 40 IRQ_TYPE_LEVEL_HIGH>,
+                     <GIC_SPI 75 IRQ_TYPE_EDGE_RISING>;
+        interrupt-names = "mailbox", "watchdog";
+        firmware-name = "samsung/a51/modem.bin";
+        memory-region = <&modem_mem>;
+        samsung,board-revision = <6>;
+        samsung,sim-slots = <2>;
+    };
