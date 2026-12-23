@@ -31,6 +31,7 @@ Optional properties:
 - realtek,jd-src
   0: No JD is used
   1: using JD1 as JD source
+  2: using JD1 and JD2, a plug counts as in when both see it
 
 - realtek,ldo1-en-gpios : The GPIO that controls the CODEC's LDO1_EN pin.
 

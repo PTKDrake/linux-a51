@@ -1133,6 +1133,18 @@ static int rt5665_headset_detect(struct snd_soc_component *component, int jack_i
 	return rt5665->jack_type;
 }
 
+static bool rt5665_jack_inserted(struct rt5665_priv *rt5665)
+{
+	unsigned int mask = 0x0010;
+
+	/* a bit is set while its contact is open */
+	if (rt5665->pdata.jd_src == RT5665_JD1_JD2)
+		mask |= 0x1000;
+
+	return !(snd_soc_component_read(rt5665->component,
+					RT5665_AJD1_CTRL) & mask);
+}
+
 static irqreturn_t rt5665_irq(int irq, void *data)
 {
 	struct rt5665_priv *rt5665 = data;
@@ -1148,7 +1160,7 @@ static void rt5665_jd_check_handler(struct work_struct *work)
 	struct rt5665_priv *rt5665 = container_of(work, struct rt5665_priv,
 		jd_check_work.work);
 
-	if (snd_soc_component_read(rt5665->component, RT5665_AJD1_CTRL) & 0x0010) {
+	if (!rt5665_jack_inserted(rt5665)) {
 		/* jack out */
 		rt5665->jack_type = rt5665_headset_detect(rt5665->component, 0);
 
@@ -1167,6 +1179,21 @@ static int rt5665_set_jack_detect(struct snd_soc_component *component,
 	struct rt5665_priv *rt5665 = snd_soc_component_get_drvdata(component);
 
 	switch (rt5665->pdata.jd_src) {
+	case RT5665_JD1_JD2:
+		regmap_update_bits(rt5665->regmap, RT5665_GPIO_CTRL_1,
+			RT5665_GP1_PIN_MASK, RT5665_GP1_PIN_IRQ);
+		regmap_update_bits(rt5665->regmap, RT5665_RC_CLK_CTRL,
+				0xe000, 0xe000);
+		regmap_update_bits(rt5665->regmap, RT5665_PWR_ANLG_2,
+			RT5665_PWR_JD1 | RT5665_PWR_JD2,
+			RT5665_PWR_JD1 | RT5665_PWR_JD2);
+		regmap_update_bits(rt5665->regmap, RT5665_IRQ_CTRL_1, 0xb, 0xb);
+		regmap_update_bits(rt5665->regmap, RT5665_IRQ_CTRL_2,
+				0xc800, 0xc800);
+		regmap_update_bits(rt5665->regmap, RT5665_IRQ_CTRL_6,
+				0x2000, 0x2000);
+		break;
+
 	case RT5665_JD1:
 		regmap_update_bits(rt5665->regmap, RT5665_GPIO_CTRL_1,
 			RT5665_GP1_PIN_MASK, RT5665_GP1_PIN_IRQ);
@@ -1194,7 +1221,7 @@ static void rt5665_jack_detect_handler(struct work_struct *work)
 {
 	struct rt5665_priv *rt5665 =
 		container_of(work, struct rt5665_priv, jack_detect_work.work);
-	int val, btn_type;
+	int btn_type;
 
 	while (!rt5665->component) {
 		pr_debug("%s codec = null\n", __func__);
@@ -1213,8 +1240,7 @@ static void rt5665_jack_detect_handler(struct work_struct *work)
 
 	guard(mutex)(&rt5665->calibrate_mutex);
 
-	val = snd_soc_component_read(rt5665->component, RT5665_AJD1_CTRL) & 0x0010;
-	if (!val) {
+	if (rt5665_jack_inserted(rt5665)) {
 		/* jack in */
 		if (rt5665->jack_type == 0) {
 			/* jack was out, report jack type */
