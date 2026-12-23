@@ -78,6 +78,7 @@
 #define GIC_CPU_DEACTIVATE		0x1000
 
 #define GIC_DIST_SOFTINT		0x0f00
+#define GIC_PRI_MASKED			0xf0
 
 #define ABOX_QCH_CPU			0x3000
 
@@ -375,12 +376,21 @@ static void abox_gic_init(struct exynos9610_abox *abox)
 {
 	int i;
 
-	writel(0x000000ff, abox->gicc + GIC_CPU_PRIMASK);
+	writel(GIC_PRI_MASKED, abox->gicc + GIC_CPU_PRIMASK);
 	/* SGIs are enabled through the same ISENABLER0 bank as the PPIs. */
 	writel(1, abox->gicd + GIC_DIST_ENABLE_SET);
 	writel(0x3, abox->gicd + GIC_DIST_CTRL);
 	for (i = 0; i < 40; i++)
 		writel(0x10101010, abox->gicd + GIC_DIST_PRI + i * 4);
+	/*
+	 * The firmware forwards each DMA buffer interrupt to us as an SGI.
+	 * Nothing here needs them (the position is polled), and after an
+	 * underrun they can come 25000 times a second.  SGIs cannot be disabled
+	 * in a GIC-400, so put them at the priority the mask holds back; the
+	 * priorities of the SGIs are banked, the firmware keeps its own.
+	 */
+	writeb(GIC_PRI_MASKED, abox->gicd + GIC_DIST_PRI + WDMA1_BUF_FULL);
+	writeb(GIC_PRI_MASKED, abox->gicd + GIC_DIST_PRI + RDMA2_BUF_EMPTY);
 	writel(0x3, abox->gicc + GIC_CPU_CTRL);
 }
 
@@ -750,34 +760,60 @@ static u64 abox_pcm_update_position(struct abox_stream *st, int dir)
 	return READ_ONCE(st->hw_ptr);
 }
 
+/* Look at the position in @ms, unless the stream has stopped. */
+static void abox_pcm_poll(struct abox_stream *st, unsigned int ms)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&st->abox->pcm_lock, flags);
+	if (st->running)
+		mod_delayed_work(system_highpri_wq, &st->period_work,
+				 msecs_to_jiffies(ms));
+	spin_unlock_irqrestore(&st->abox->pcm_lock, flags);
+}
+
+static void abox_pcm_set_running(struct abox_stream *st, bool running)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&st->abox->pcm_lock, flags);
+	st->running = running;
+	spin_unlock_irqrestore(&st->abox->pcm_lock, flags);
+}
+
 /* The firmware sends no period message on this path: watch the position. */
 static void abox_pcm_period_work(struct work_struct *work)
 {
 	struct abox_stream *st = container_of(to_delayed_work(work),
 					      struct abox_stream, period_work);
-	struct exynos9610_abox *abox = st->abox;
-	struct snd_pcm_substream *substream;
-	unsigned long flags;
+	struct snd_pcm_substream *substream = st->substream;
 	u32 period;
 
 	if (!READ_ONCE(st->running))
 		return;
 
-	spin_lock_irqsave(&abox->pcm_lock, flags);
-	substream = st->substream;
-	if (substream && st->running) {
-		period = div_u64(abox_pcm_update_position(st, substream->stream),
-				 snd_pcm_lib_period_bytes(substream));
-		if (period != st->last_period) {
-			st->last_period = period;
-			snd_pcm_period_elapsed(substream);
-		}
+	/*
+	 * No spinlock here: on an underrun this stops the stream, which sends
+	 * an IPC and sleeps.  The substream stays until close and sync_stop
+	 * have waited for this work.
+	 */
+	period = div_u64(abox_pcm_update_position(st, substream->stream),
+			 snd_pcm_lib_period_bytes(substream));
+	if (period != st->last_period) {
+		st->last_period = period;
+		snd_pcm_period_elapsed(substream);
 	}
-	spin_unlock_irqrestore(&abox->pcm_lock, flags);
 
-	if (READ_ONCE(st->running))
-		schedule_delayed_work(&st->period_work,
-				      msecs_to_jiffies(st->poll_ms));
+	abox_pcm_poll(st, st->poll_ms);
+}
+
+static int abox_pcm_sync_stop(struct snd_soc_component *component,
+			      struct snd_pcm_substream *substream)
+{
+	struct exynos9610_abox *abox = snd_soc_component_get_drvdata(component);
+
+	cancel_delayed_work_sync(&abox->pcm[substream->stream].period_work);
+	return 0;
 }
 
 static int abox_pcm_close(struct snd_soc_component *component,
@@ -787,7 +823,7 @@ static int abox_pcm_close(struct snd_soc_component *component,
 	struct abox_stream *st = &abox->pcm[substream->stream];
 	unsigned long flags;
 
-	WRITE_ONCE(st->running, false);
+	abox_pcm_set_running(st, false);
 	WRITE_ONCE(st->ack_enabled, false);
 	cancel_delayed_work_sync(&st->period_work);
 	abox_pcm_send(abox, substream->stream, PCM_PLTDAI_CLOSE, 0, 0, 0, 0);
@@ -932,11 +968,10 @@ static int abox_pcm_trigger(struct snd_soc_component *component,
 		/* Twice a period, so that none is missed. */
 		st->poll_ms = max(1UL, runtime->period_size * 500 /
 					     runtime->rate);
-		WRITE_ONCE(st->running, true);
-		schedule_delayed_work(&st->period_work,
-				      msecs_to_jiffies(st->poll_ms));
+		abox_pcm_set_running(st, true);
+		abox_pcm_poll(st, st->poll_ms);
 	} else {
-		WRITE_ONCE(st->running, false);
+		abox_pcm_set_running(st, false);
 		cancel_delayed_work(&st->period_work);
 	}
 
@@ -977,24 +1012,13 @@ static int abox_pcm_ack(struct snd_soc_component *component,
 			     frames_to_bytes(runtime, appl_ofs), 0, 0, 0);
 }
 
-static void abox_pcm_period_elapsed(struct abox_stream *st)
-{
-	struct exynos9610_abox *abox = st->abox;
-	struct snd_pcm_substream *substream;
-	unsigned long flags;
-
-	spin_lock_irqsave(&abox->pcm_lock, flags);
-	substream = st->substream;
-	if (substream && substream->runtime)
-		snd_pcm_period_elapsed(substream);
-	spin_unlock_irqrestore(&abox->pcm_lock, flags);
-}
-
 static int abox_pcm_construct(struct snd_soc_component *component,
 			      struct snd_soc_pcm_runtime *rtd)
 {
 	struct exynos9610_abox *abox = snd_soc_component_get_drvdata(component);
 
+	/* Trigger and ack send an IPC, which sleeps. */
+	rtd->pcm->nonatomic = true;
 	snd_pcm_set_managed_buffer_all(rtd->pcm, SNDRV_DMA_TYPE_DEV,
 				       abox->dev, ABOX_PCM_MAX_BUF,
 				       ABOX_PCM_MAX_BUF);
@@ -1140,6 +1164,7 @@ static const struct snd_soc_component_driver abox_component = {
 	.hw_free = abox_pcm_hw_free,
 	.prepare = abox_pcm_prepare,
 	.trigger = abox_pcm_trigger,
+	.sync_stop = abox_pcm_sync_stop,
 	.pointer = abox_pcm_pointer,
 	.ack = abox_pcm_ack,
 };
@@ -1160,9 +1185,8 @@ static irqreturn_t abox_irq(int irq, void *data)
 		writel(iar, abox->gicc + GIC_CPU_DEACTIVATE);
 
 		/*
-		 * RDMA0 buffer-empty is a DMA interrupt, not an IPC mailbox
-		 * message: the firmware uses it to report each played period.
-		 * Do not read or acknowledge the IPC mailbox for it.
+		 * The firmware's word on a DMA buffer, not a message in the
+		 * mailbox.  Normally masked, see abox_gic_init().
 		 */
 		if (id == RDMA2_BUF_EMPTY || id == WDMA1_BUF_FULL)
 			continue;
@@ -1195,7 +1219,7 @@ static irqreturn_t abox_irq(int irq, void *data)
 				if (pointer >= abox_pcm_iova(dir))
 					pointer -= abox_pcm_iova(dir);
 				WRITE_ONCE(st->hw_ptr, pointer);
-				abox_pcm_period_elapsed(st);
+				abox_pcm_poll(st, 0);
 			} else if (msgtype == 0x3) {
 				dev_info(abox->dev,
 					 "ABOX boot done: version=%#x string=%#x\n",
