@@ -567,6 +567,76 @@
 		samsung,pin-drv = <0>;
 	};
 
+	/* CMGP USI_2 I2C: gpm8-0 SCL, gpm9-0 SDA. */
+	hsi2c6_bus: hsi2c6-bus {
+		samsung,pins = "gpm8-0", "gpm9-0";
+		samsung,pin-function = <2>;
+		samsung,pin-pud = <0>;
+		samsung,pin-drv = <0>;
+	};
+};
+
+&pinctrl_alive {
+	nfc_irq: nfc-irq-pins {
+		samsung,pins = "gpa1-0";
+		samsung,pin-function = <0xf>;
+		samsung,pin-pud = <0>;
+	};
+
+	nfc_clk_req: nfc-clk-req-pins {
+		samsung,pins = "gpa2-6";
+		samsung,pin-function = <0>;
+		samsung,pin-pud = <0>;
+	};
+
+	/* 26 MHz oscillator output to the NFC chip. */
+	xclkout1: xclkout1-pins {
+		samsung,pins = "gpq0-0";
+		samsung,pin-function = <2>;
+		samsung,pin-pud = <0>;
+	};
+};
+
+&usi_cmgp2 {
+	status = "okay";
+};
+
+&hsi2c_6 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&hsi2c6_bus>;
+	status = "okay";
+
+	nfc@2b {
+		compatible = "nxp,pn547", "nxp,nxp-nci-i2c";
+		reg = <0x2b>;
+		interrupt-parent = <&gpa1>;
+		interrupts = <0 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&nfc_clk>;
+		pvdd-supply = <&l39_reg>;
+		enable-gpios = <&gpg0 0 GPIO_ACTIVE_HIGH>;
+		firmware-gpios = <&gpg1 0 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&nfc_irq &nfc_clk_req &xclkout1>;
+	};
+};
+
+/*
+ * LSM6DSL, AK09918C and TCS3701. Positions, matrix and supply are the stock
+ * device tree's, exynos9611-a51_sensorhub_03.dtsi (the matrix for units with NFC).
+ */
+&chub {
+	firmware-name = "sensorhub/shub_exynos9611_a51.fw";
+	sensor-enable-gpios = <&gpm24 0 GPIO_ACTIVE_HIGH>;
+	/* The firmware reports in Android's axes, turned half around from what user space expects. */
+	mount-matrix = "-1", "0", "0",
+		       "0", "-1", "0",
+		       "0", "0", "1";
+	samsung,accel-position = <4>;
+	samsung,mag-position = <3>;
+	samsung,mag-matrix = /bits/ 8 <0xd9 0x55 0x1d 0x6f 0xce 0xe9 0x01 0x8b 0xd0
+				       0x36 0xba 0xa2 0xaa 0xb3 0xfc 0xb3 0x03 0x7e
+				       0xf8 0x8f 0xbe 0xff 0x2a 0xfe 0x08 0x05 0x4c>;
+	status = "okay";
 };
 
 &i2c_1 {
@@ -596,8 +666,7 @@
 		compatible = "realtek,rt5665";
 		reg = <0x1b>;
 		#sound-dai-cells = <1>;
-		interrupt-parent = <&gpa1>;
-		interrupts = <2 IRQ_TYPE_LEVEL_HIGH>;
+		/* Its interrupt is gpa1-2; left out until headset detection is tested. */
 		pinctrl-names = "default";
 		pinctrl-0 = <&codec_irq>;
 		AVDD-supply = <&l40_reg>;

@@ -6,6 +6,7 @@
 #include <dt-bindings/interrupt-controller/arm-gic.h>
 #include <dt-bindings/interrupt-controller/irq.h>
 #include <dt-bindings/clock/samsung,exynos9610-cmu.h>
+#include <dt-bindings/soc/samsung,exynos-usi.h>
 
 /*
  * Root cell sizes and interrupt parent follow
@@ -84,6 +85,13 @@
 			samsung,pmu-syscon = <&pmu_system_controller>;
 			offset = <0x330c>;	/* PS_HOLD_CONTROL */
 			mask = <0x100>;		/* PS_HOLD low */
+		};
+
+		/* 26 MHz on XCLKOUT1 whenever the NFC chip asks for it. */
+		nfc_clk: clock-controller {
+			compatible = "samsung,exynos9610-nfc-clock";
+			#clock-cells = <0>;
+			clocks = <&oscclk>;
 		};
 	};
 
@@ -187,6 +195,13 @@
 						regulator-min-microvolt = <1800000>;
 						regulator-max-microvolt = <3375000>;
 						regulator-always-on;
+					};
+
+					/* NFC host interface pads and the pull-ups of its bus. */
+					l39_reg: LDO39 {
+						regulator-name = "vdd_ldo39";
+						regulator-min-microvolt = <1800000>;
+						regulator-max-microvolt = <1800000>;
 					};
 
 					/* RT5665 AVDD (3.3 V) and MICVDD (1.8 V). */
@@ -826,6 +841,10 @@
 		gpa1: gpa1-gpio-bank {
 			gpio-controller;
 			#gpio-cells = <2>;
+
+			interrupt-controller;
+			#interrupt-cells = <2>;
+			interrupt-parent = <&gic>;
 			interrupts = <GIC_SPI 8 IRQ_TYPE_LEVEL_HIGH>,
 				     <GIC_SPI 9 IRQ_TYPE_LEVEL_HIGH>,
 				     <GIC_SPI 10 IRQ_TYPE_LEVEL_HIGH>,
@@ -1008,7 +1027,7 @@
 			#gpio-cells = <2>;
 		};
 
-		gpm24-gpio-bank {
+		gpm24: gpm24-gpio-bank {
 			gpio-controller;
 			#gpio-cells = <2>;
 		};
@@ -1155,7 +1174,7 @@
 			#gpio-cells = <2>;
 		};
 
-		gpg0-gpio-bank {
+		gpg0: gpg0-gpio-bank {
 			gpio-controller;
 			#gpio-cells = <2>;
 		};
@@ -1381,6 +1400,66 @@
 		samsung,usi-i2c-v2;
 		pinctrl-names = "default";
 		pinctrl-0 = <&hsi2c3_bus>;
+		status = "disabled";
+	};
+
+	/* Ends before the port of the secure element, which only TrustZone may touch. */
+	sysreg_cmgp: syscon@11c10000 {
+		compatible = "samsung,exynos9610-cmgp-sysreg", "syscon";
+		reg = <0x0 0x11c10000 0x2040>;
+	};
+
+	/* CMGP USI_2 (HSI2C6): exynos9610.dts and exynos9611-a51_nfc_01.dtsi of the stock kernel. */
+	usi_cmgp2: usi@11d400c0 {
+		compatible = "samsung,exynos850-usi";
+		reg = <0x0 0x11d400c0 0x20>;
+		samsung,sysreg = <&sysreg_cmgp 0x2020>;
+		samsung,mode = <USI_MODE_I2C>;
+		clocks = <&cmu_cmgp CLK_CMGP_USI02_QCH>, <&cmu_cmgp CLK_CMGP_DIV_USI02>;
+		clock-names = "pclk", "ipclk";
+		#address-cells = <2>;
+		#size-cells = <1>;
+		ranges;
+		status = "disabled";
+
+		hsi2c_6: i2c@11d40000 {
+			compatible = "samsung,exynos9610-hsi2c", "samsung,exynos7-hsi2c";
+			reg = <0x0 0x11d40000 0xc0>;
+			interrupts = <GIC_SPI 313 IRQ_TYPE_LEVEL_HIGH>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			clock-frequency = <400000>;
+			clock-names = "hsi2c";
+			clocks = <&cmu_cmgp CLK_CMGP_USI02_QCH>;
+			status = "disabled";
+		};
+	};
+
+	/* Sensor hub: a Cortex-M4 with its own firmware, which owns the sensor buses. */
+	chub: sensorhub@11980000 {
+		compatible = "samsung,exynos9610-chub";
+		reg = <0x0 0x11980000 0x200>,
+		      <0x0 0x11200000 0x40000>,
+		      <0x0 0x11100000 0x10>,
+		      <0x0 0x11003018 0x4>,
+		      <0x0 0x11000100 0x4>,
+		      <0x0 0x118b0000 0x1000>,
+		      <0x0 0x11810000 0x1000>,
+		      <0x0 0x11800000 0x3000>;
+		reg-names = "mailbox", "sram", "baaw", "qch", "bus-mux",
+			    "dll", "sysreg", "cmu";
+		interrupts = <GIC_SPI 39 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&cmu_cmgp CLK_CMGP_I2C_QCH>;
+		clock-names = "i2c";
+		/*
+		 * The firmware divides this clock for the bus of the compass
+		 * and light sensor. S-Boot leaves 100 MHz, which makes the bus
+		 * too fast for the AK09918 (400 kHz at most).
+		 */
+		assigned-clocks = <&cmu_cmgp CLK_CMGP_MUX_USI01>,
+				  <&cmu_cmgp CLK_CMGP_DIV_USI01>;
+		assigned-clock-parents = <&oscclk_rco_cmgp>;
+		assigned-clock-rates = <0>, <30000000>;
 		status = "disabled";
 	};
 
