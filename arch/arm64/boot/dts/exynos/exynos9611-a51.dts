@@ -336,6 +336,16 @@
 		};
 
 		/*
+		 * The modem's own memory and the window it shares with us. The
+		 * secure world locks the first part away once the modem runs.
+		 * Its firmware expects this layout; the address is the stock one.
+		 */
+		modem_mem: modem@ed000000 {
+			reg = <0x0 0xed000000 0x8a00000>;
+			no-map;
+		};
+
+		/*
 		 * Shared memory of the GNSS receiver: its firmware, fault dump
 		 * and message rings. The stock kernel has it in the same place.
 		 */
@@ -630,15 +640,23 @@
 	};
 };
 
-/*
- * LSM6DSL, AK09918C and TCS3701. Positions, matrix and supply are the stock
- * device tree's, exynos9611-a51_sensorhub_03.dtsi (the matrix for units with NFC).
- */
+&modem {
+	firmware-name = "samsung/a51/modem.bin";
+	memory-region = <&modem_mem>;
+	samsung,board-revision = <6>;
+	samsung,sim-slots = <2>;
+	status = "okay";
+};
+
 &gnss {
 	memory-region = <&gnss_mem>;
 	status = "okay";
 };
 
+/*
+ * LSM6DSL, AK09918C and TCS3701. Positions, matrix and supply are the stock
+ * device tree's, exynos9611-a51_sensorhub_03.dtsi (the matrix for units with NFC).
+ */
 &chub {
 	firmware-name = "sensorhub/shub_exynos9611_a51.fw";
 	sensor-enable-gpios = <&gpm24 0 GPIO_ACTIVE_HIGH>;
