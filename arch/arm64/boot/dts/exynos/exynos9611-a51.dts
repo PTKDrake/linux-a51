@@ -336,6 +336,16 @@
 		};
 
 		/*
+		 * Shared memory of the GNSS receiver: its firmware, fault dump
+		 * and message rings. The stock kernel has it in the same place.
+		 */
+		gnss_mem: gnss@fb000000 {
+			compatible = "shared-dma-pool";
+			reg = <0x0 0xfb000000 0x800000>;
+			no-map;
+		};
+
+		/*
 		 * Contiguous pool for the display driver's GEM buffers.  The DPU
 		 * IDMA channel takes plain 32-bit physical addresses, so scanout
 		 * buffers have to be contiguous.  A 1080x2400 XRGB8888 frame is
@@ -624,6 +634,11 @@
  * LSM6DSL, AK09918C and TCS3701. Positions, matrix and supply are the stock
  * device tree's, exynos9611-a51_sensorhub_03.dtsi (the matrix for units with NFC).
  */
+&gnss {
+	memory-region = <&gnss_mem>;
+	status = "okay";
+};
+
 &chub {
 	firmware-name = "sensorhub/shub_exynos9611_a51.fw";
 	sensor-enable-gpios = <&gpm24 0 GPIO_ACTIVE_HIGH>;
