@@ -306,6 +306,21 @@ static void wlbt_sae_ind(struct exynos_wlbt *w, u32 ref, const struct wlbt_mbulk
 		       (s16)get_unaligned_le16(body + 2));
 }
 
+/* The frame of an indication, in its own segment or in the one behind it. */
+static u16 wlbt_ind_frame(struct exynos_wlbt *w, u32 ref,
+			  const struct wlbt_mbulk *mb, u8 *dst, size_t cap)
+{
+	size_t got = 0;
+
+	if (le16_to_cpu(mb->len) >= 24)
+		got = wlbt_mbulk_frame(w, ref, dst, cap);
+	if (!got && (mb->flag & MBULK_F_CHAIN))
+		got = wlbt_mbulk_frame(w, le32_to_cpu(mb->chain_next_offset),
+				       dst, cap);
+
+	return got;
+}
+
 static bool wlbt_hip4_ref_valid(struct exynos_wlbt *w, u32 ref)
 {
 	return ref >= w->hip4_ref + HIP4_TX_OFFSET &&
@@ -578,18 +593,32 @@ static u32 wlbt_hip4_scratch(struct exynos_wlbt *w, const void *data,
 void wlbt_hip4_read_limits(struct exynos_wlbt *w)
 {
 	struct wlbt_hip4_control *c;
+	unsigned int i;
 
 	if (!w->hip4_control)
 		return;
 
 	c = (struct wlbt_hip4_control *)(w->dram + w->hip4_control);
-	if (le32_to_cpu(c->init.conf_ver) == 5) {
-		w->tx_headroom = c->v5.unidat_req_headroom;
-		w->tx_tailroom = c->v5.unidat_req_tailroom;
-	} else {
-		w->tx_headroom = c->v4.unidat_req_headroom;
-		w->tx_tailroom = c->v4.unidat_req_tailroom;
+	/*
+	 * It writes them while it starts, some time after the request.  Taken
+	 * too early they read as zero, and the first frame with a payload, the
+	 * second message of the WPA handshake, then stops the firmware
+	 * (COMMON_MBULK_RESIZE_EXCEEDS_DATA_BUFSIZ).
+	 */
+	for (i = 0; i < 100; i++) {
+		if (le32_to_cpu(READ_ONCE(c->init.conf_ver)) == 5) {
+			w->tx_headroom = READ_ONCE(c->v5.unidat_req_headroom);
+			w->tx_tailroom = READ_ONCE(c->v5.unidat_req_tailroom);
+		} else {
+			w->tx_headroom = READ_ONCE(c->v4.unidat_req_headroom);
+			w->tx_tailroom = READ_ONCE(c->v4.unidat_req_tailroom);
+		}
+		if (w->tx_headroom && w->tx_tailroom)
+			break;
+		msleep(20);
 	}
+	if (!w->tx_headroom)
+		dev_warn(w->dev, "the firmware published no headroom, joining a network will stop it\n");
 
 	dev_info(w->dev, "HIP4 unitdata limits: %u byte headroom, %u byte tailroom\n",
 		 w->tx_headroom, w->tx_tailroom);
@@ -1677,8 +1706,40 @@ static void wlbt_hip4_show(struct exynos_wlbt *w, u32 q)
 				schedule_work(&w->peer_work);
 			}
 
-			if (le16_to_cpu(hdr.id) == 0x2101)
+			if (le16_to_cpu(hdr.id) == 0x2101) {
 				wlbt_mib_capture(w, ref);
+				complete(&w->mib_done);
+			}
+
+			/*
+			 * MLME_PROCEDURE_STARTED_IND, {le16 vif, le16 type},
+			 * brings the association request the peer is about to
+			 * send, MLME_ROAMED_IND, {le16 vif, le16 keys needed},
+			 * the access point's answer to it.
+			 */
+			if (le16_to_cpu(hdr.id) == FAPI_MLME_PROCEDURE_STARTED_IND &&
+			    get_unaligned_le16(body + 2) ==
+			    FAPI_PROCEDURETYPE_ROAMING_STARTED)
+				w->roam_req_len = wlbt_ind_frame(w, ref, &mb,
+						w->roam_req, sizeof(w->roam_req));
+
+			if (le16_to_cpu(hdr.id) == FAPI_MLME_ROAMED_IND) {
+				w->roam_resp_len = wlbt_ind_frame(w, ref, &mb,
+						w->roam_resp, sizeof(w->roam_resp));
+				w->roam_keys = get_unaligned_le16(body + 2);
+				w->peer_roamed_ind = true;
+				/* message 1 waits until cfg80211 knows */
+				w->post_connect_done = false;
+				schedule_work(&w->peer_work);
+			}
+
+			/* {le16 vif, le16 host tag, le16 status}, for message 4 */
+			if (le16_to_cpu(hdr.id) == FAPI_MLME_FRAME_TRANSMISSION_IND &&
+			    w->roam_res_pending &&
+			    get_unaligned_le16(body + 2) == w->roam_m4_tag) {
+				w->roam_m4_done = true;
+				schedule_work(&w->peer_work);
+			}
 
 			/* MLME_CONNECT_IND is {le16 vif, le16 result} and is the
 			 * only place the outcome of a join shows up.

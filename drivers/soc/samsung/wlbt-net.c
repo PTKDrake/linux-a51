@@ -63,11 +63,14 @@ static int wlbt_mlme_send_eapol(struct exynos_wlbt *w, const u8 *frame,
 	u8 sig[sizeof(struct wlbt_fapi_hdr) + 30] = { };
 	struct wlbt_fapi_hdr hdr = { };
 
+	u16 type = wlbt_eapol_message_type(frame, len);
+
 	put_unaligned_le16(1, sig + sizeof(hdr) + 0);		/* vif */
 	put_unaligned_le16(w->host_tag += 4, sig + sizeof(hdr) + 2);
 	put_unaligned_le16(FAPI_DATAUNIT_IEEE802_3_FRAME, sig + sizeof(hdr) + 4);
-	put_unaligned_le16(wlbt_eapol_message_type(frame, len),
-			   sig + sizeof(hdr) + 6);
+	put_unaligned_le16(type, sig + sizeof(hdr) + 6);
+	if (type == FAPI_MESSAGETYPE_EAPOL_KEY_M4)
+		w->roam_m4_tag = w->host_tag;
 
 	hdr.id = cpu_to_le16(FAPI_MLME_SEND_FRAME_REQ);
 	hdr.sender_pid = cpu_to_le16(FAPI_SENDER_PID);
@@ -165,10 +168,30 @@ static netdev_tx_t wlbt_net_xmit(struct sk_buff *skb, struct net_device *ndev)
 	return NETDEV_TX_OK;
 }
 
+/*
+ * The peer learns the address with each scan and when the station's interface
+ * is added, so a new one only has to be in place before the next of those.
+ */
+static int wlbt_net_set_mac(struct net_device *ndev, void *addr)
+{
+	struct exynos_wlbt *w = wlbt_from_netdev(ndev);
+	int ret;
+
+	if (w->vif_created || w->connected || w->connecting)
+		return -EBUSY;
+
+	ret = eth_mac_addr(ndev, addr);
+	if (!ret)
+		ether_addr_copy(w->mac, ndev->dev_addr);
+
+	return ret;
+}
+
 static const struct net_device_ops wlbt_netdev_ops = {
 	.ndo_open = wlbt_net_open,
 	.ndo_stop = wlbt_net_stop,
 	.ndo_start_xmit = wlbt_net_xmit,
+	.ndo_set_mac_address = wlbt_net_set_mac,
 };
 
 int wlbt_register_wiphy(struct exynos_wlbt *w)
@@ -186,6 +209,7 @@ int wlbt_register_wiphy(struct exynos_wlbt *w)
 	*(struct exynos_wlbt **)wiphy_priv(wiphy) = w;
 	set_wiphy_dev(wiphy, w->dev);
 	wiphy->interface_modes = BIT(NL80211_IFTYPE_STATION);
+	wiphy->signal_type = CFG80211_SIGNAL_TYPE_MBM;
 	wiphy->max_scan_ssids = 1;
 	/* A supplicant that attaches IEs to its scan request gets -EINVAL from
 	 * cfg80211 when this is left at zero, which looks like a driver that
@@ -266,6 +290,7 @@ int wlbt_register_wiphy(struct exynos_wlbt *w)
 		goto err_unregister;
 	}
 
+	init_completion(&w->mib_done);
 	w->wiphy = wiphy;
 	w->netdev = ndev;
 	INIT_DELAYED_WORK(&w->scan_work, wlbt_scan_work);
@@ -297,9 +322,15 @@ void wlbt_unregister_wiphy(struct exynos_wlbt *w)
 	if (!w->wiphy)
 		return;
 
+	/* it arms itself again, also when the peer has stopped */
+	timer_shutdown_sync(&w->stall_timer);
+	cancel_work_sync(&w->stall_report);
 	cancel_delayed_work_sync(&w->scan_work);
 	cancel_work_sync(&w->peer_gone_work);
+	cancel_work_sync(&w->peer_work);
+	cancel_work_sync(&w->scan_rep_work);
 	cancel_work_sync(&w->sae_work);
+	cancel_delayed_work_sync(&w->sae_retry_work);
 	cancel_delayed_work_sync(&w->connect_work);
 	if (w->scan_req) {
 		struct cfg80211_scan_info info = { .aborted = true };

@@ -474,6 +474,16 @@ struct wlbt_hip4_q {
 #define FAPI_MLME_DEL_VIF_REQ		0x2008
 #define FAPI_MLME_CONNECT_RES		0x2200
 #define FAPI_MLME_CONNECTED_RES		0x2201
+#define FAPI_MLME_ROAMED_RES		0x2203
+#define FAPI_MLME_ROAMED_IND		0x2307
+#define FAPI_MLME_PROCEDURE_STARTED_IND	0x230a
+#define FAPI_PROCEDURETYPE_ROAMING_STARTED	0x0003
+#define FAPI_MLME_FRAME_TRANSMISSION_IND	0x230c
+#define WLBT_ROAM_FRAME			768
+/* MIB values read for the station's record */
+#define WLBT_PSID_RX_RATE		2196
+#define WLBT_PSID_RSSI			2200
+#define WLBT_PSID_TX_RATE		2208
 #define FAPI_MLME_SET_ACL_REQ		0x2016
 #define FAPI_MA_UNITDATA_REQ		0x1000
 #define FAPI_MA_UNITDATA_IND		0x1300
@@ -826,6 +836,9 @@ struct exynos_wlbt {
 	u16 scan_rep_len[8];
 	s16 scan_rep_rssi[8];
 	u8 scan_rep_frame[8][512];
+	/* access points of this scan whose level the peer measured */
+	u8 scan_rep_bssid[64][ETH_ALEN];
+	unsigned int scan_rep_n;
 	u8 sae_frame[WLBT_SAE_FRAME];
 	/* Frames waiting for delivery, in arrival order. */
 	u8 sae_q[8][WLBT_SAE_FRAME];
@@ -904,6 +917,20 @@ struct exynos_wlbt {
 	bool peer_connect_ind;
 	bool peer_connected_ind;
 	bool peer_disconnected_ind;
+	/*
+	 * The peer moves between the access points of a network by itself.  It
+	 * keeps the data path shut until the new pairwise key is there and the
+	 * move is answered.
+	 */
+	bool peer_roamed_ind;
+	bool roam_keys;			/* the move needs a new 4-way handshake */
+	bool roam_res_pending;		/* answer once message 4 is out */
+	bool roam_m4_done;
+	u16 roam_m4_tag;
+	u16 roam_req_len;
+	u16 roam_resp_len;
+	u8 roam_req[WLBT_ROAM_FRAME];	/* (re)association request sent */
+	u8 roam_resp[WLBT_ROAM_FRAME];	/* and its response */
 	u16 peer_aid;
 	u16 peer_disconnect_reason;
 	/*
@@ -932,6 +959,11 @@ struct exynos_wlbt {
 	u8 mibresp[64];
 	u32 mibresp_len;
 	u32 mibresp_psid;
+	struct completion mib_done;
+	unsigned long sta_read;		/* when the three below were read */
+	int sta_rssi;
+	u32 sta_tx_rate;
+	u32 sta_rx_rate;
 	u32 peer_rxind_geom[4];		/* sig_bufsz, dat_bufsz, len, head */
 	u32 n_rxind;
 	struct wlbt_stream log;
@@ -1019,6 +1051,7 @@ void wlbt_hip4_read_limits(struct exynos_wlbt *w);
 int wlbt_hip4_send(struct exynos_wlbt *w, bool ctrl, const void *sig, size_t sig_len, const void *data, size_t data_len);
 void wlbt_hip4_state(struct exynos_wlbt *w);
 u32 wlbt_load_mib(struct exynos_wlbt *w);
+int wlbt_mib_get_send(struct exynos_wlbt *w, const u16 *psid, unsigned int n);
 void wlbt_mib_send_slice(struct exynos_wlbt *w, const u8 *mib, size_t len);
 int wlbt_mlme_add_scan(struct exynos_wlbt *w, u16 scan_id, struct cfg80211_scan_request *req);
 int wlbt_power_down(struct exynos_wlbt *w);

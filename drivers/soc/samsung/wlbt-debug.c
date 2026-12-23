@@ -149,10 +149,8 @@ int wlbt_wlan_start(struct exynos_wlbt *w)
 	ret = wlbt_stream_write(w, &w->mgmt_out, frame, sizeof(frame));
 	dev_info(w->dev, "WLAN start request (%s), control block 0x%x\n",
 		 ret ? "written" : "failed", w->hip4_control);
-	if (ret) {
+	if (ret)
 		w->hip4_started = true;
-		wlbt_hip4_read_limits(w);
-	}
 
 	/* A start confirmation comes back on the same channel; give the peer a
 	 * moment and show whatever arrives.
@@ -165,6 +163,8 @@ int wlbt_wlan_start(struct exynos_wlbt *w)
 	}
 	dev_info(w->dev, "%u management message(s) after WLAN start\n",
 		 w->n_mgmt - before);
+	if (ret)
+		wlbt_hip4_read_limits(w);
 
 	return ret;
 }
@@ -521,22 +521,28 @@ static ssize_t wlbt_debugfs_peek(struct file *file, const char __user *buf,
  * values appended, and it is worth having because the peer discards frames
  * silently - its own counters are the only place a discard shows up at all.
  */
-static int wlbt_mib_get_send(struct exynos_wlbt *w, u16 psid)
+int wlbt_mib_get_send(struct exynos_wlbt *w, const u16 *psid, unsigned int n)
 {
 	u8 sig[sizeof(struct wlbt_fapi_hdr) + 14] = { };
 	struct wlbt_fapi_hdr hdr = { };
-	u8 mib[4] = { };
+	u8 mib[4 * 4] = { };
+	unsigned int i;
+
+	if (!n || n > ARRAY_SIZE(mib) / 4)
+		return -EINVAL;
 
 	hdr.id = cpu_to_le16(0x2001);
 	hdr.sender_pid = cpu_to_le16(FAPI_SENDER_PID);
 	memcpy(sig, &hdr, sizeof(hdr));
 	put_unaligned_le16(1, sig + sizeof(hdr));	/* vif 1 */
-	put_unaligned_le16(psid, mib);			/* no indexes */
+	for (i = 0; i < n; i++)
+		put_unaligned_le16(psid[i], mib + 4 * i);	/* no indexes */
 
 	w->mibresp_len = 0;
-	w->mibresp_psid = psid;
+	w->mibresp_psid = psid[0];
+	reinit_completion(&w->mib_done);
 
-	return wlbt_hip4_send(w, true, sig, sizeof(sig), mib, sizeof(mib));
+	return wlbt_hip4_send(w, true, sig, sizeof(sig), mib, 4 * n);
 }
 
 static int wlbt_mib_show(struct seq_file *s, void *unused)
@@ -562,7 +568,7 @@ static ssize_t wlbt_mib_write(struct file *file, const char __user *buf,
 {
 	struct seq_file *s = file->private_data;
 	struct exynos_wlbt *w = s->private;
-	unsigned int psid;
+	u16 psid;
 	char cmd[32];
 	int ret;
 
@@ -574,10 +580,10 @@ static ssize_t wlbt_mib_write(struct file *file, const char __user *buf,
 		return -EFAULT;
 	cmd[len] = '\0';
 
-	ret = kstrtouint(cmd, 16, &psid);
+	ret = kstrtou16(cmd, 16, &psid);
 	if (ret)
 		return ret;
-	if (wlbt_mib_get_send(w, psid))
+	if (wlbt_mib_get_send(w, &psid, 1))
 		return -EIO;
 
 	return len;

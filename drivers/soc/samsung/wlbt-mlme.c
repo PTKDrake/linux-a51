@@ -171,7 +171,7 @@ static void wlbt_sae_deliver(struct exynos_wlbt *w, const u8 *frame, size_t len,
 		 */
 		/* The rssi of the frame being joined is not reported here. */
 		wlbt_scan_report_one(w, frame, len, w->connect_freq,
-				     (s16)-60, GFP_KERNEL);
+				     -60 * 100, GFP_KERNEL);
 	}
 
 	auth.action = NL80211_EXTERNAL_AUTH_START;
@@ -409,9 +409,15 @@ void wlbt_scan_rep_work(struct work_struct *work)
 		w->scan_rep_tail = (slot + 1) & 7;
 		spin_unlock_irqrestore(&w->scan_rep_lock, flags);
 
-		if (len >= 24 && wlbt_bss_frame(frame, len, &blen, &freq))
-			wlbt_scan_report_one(w, frame, blen, freq, rssi,
-					     GFP_KERNEL);
+		if (len < 24 || !wlbt_bss_frame(frame, len, &blen, &freq))
+			continue;
+		/* dBm; zero when it did not measure this one */
+		if (rssi < 0 && w->scan_rep_n < ARRAY_SIZE(w->scan_rep_bssid))
+			ether_addr_copy(w->scan_rep_bssid[w->scan_rep_n++],
+					frame + 16);
+		wlbt_scan_report_one(w, frame, blen, freq,
+				     rssi < 0 ? max_t(int, rssi, -127) * 100 :
+				     WLBT_SCAN_RSSI, GFP_KERNEL);
 	}
 }
 
@@ -449,6 +455,13 @@ static void wlbt_scan_collect(struct exynos_wlbt *w)
 				continue;
 			if (n_seen < WLBT_SCAN_SEEN)
 				memcpy(seen[n_seen++], buf + i + 16, ETH_ALEN);
+			/* a copy without a level must not replace a real one */
+			for (k = 0; k < w->scan_rep_n; k++)
+				if (ether_addr_equal_unaligned(w->scan_rep_bssid[k],
+							       buf + i + 16))
+					break;
+			if (k < w->scan_rep_n)
+				continue;
 			wlbt_scan_report_one(w, buf + i, flen, freq,
 					     WLBT_SCAN_RSSI, GFP_KERNEL);
 			n_frame++;
@@ -555,6 +568,7 @@ void wlbt_scan_work(struct work_struct *work)
 	if (!req)
 		return;
 
+	flush_work(&w->scan_rep_work);
 	mutex_lock(&w->lock);
 	wlbt_scan_collect(w);
 	mutex_unlock(&w->lock);
@@ -602,6 +616,7 @@ static int wlbt_cfg_scan(struct wiphy *wiphy,
 	 * refuses anything below 0x100, so the low byte just wraps.
 	 */
 	w->scan_id = 0x0100 | ((w->scan_id + 1) & 0xff);
+	w->scan_rep_n = 0;
 	ret = wlbt_mlme_add_scan(w, w->scan_id, request);
 	dev_dbg(w->dev, "scan: req id 0x%04x chans %d ssids %d ret %d\n",
 		w->scan_id, request->n_channels, request->n_ssids, ret);
@@ -1165,11 +1180,106 @@ static void wlbt_join_abort(struct exynos_wlbt *w)
 	}
 }
 
+static int wlbt_mlme_disconnect(struct exynos_wlbt *w, const u8 *bssid, u16 reason);
+
+static void wlbt_mlme_roamed_res(struct exynos_wlbt *w)
+{
+	u8 sig[sizeof(struct wlbt_fapi_hdr) + 14] = { };
+	struct wlbt_fapi_hdr hdr = { };
+	int ret;
+
+	hdr.id = cpu_to_le16(FAPI_MLME_ROAMED_RES);
+	hdr.sender_pid = cpu_to_le16(FAPI_SENDER_PID);
+	memcpy(sig, &hdr, sizeof(hdr));
+	put_unaligned_le16(1, sig + sizeof(hdr));	/* vif */
+
+	ret = wlbt_hip4_send(w, true, sig, sizeof(sig), NULL, 0);
+	dev_info(w->dev, "roam: answered MLME_ROAMED_IND (%d)\n", ret);
+}
+
+static struct cfg80211_bss *wlbt_roam_bss(struct exynos_wlbt *w, const u8 *bssid)
+{
+	return cfg80211_get_bss(w->wiphy, NULL, bssid, w->connect_ssid,
+				w->connect_ssid_len, IEEE80211_BSS_TYPE_ESS,
+				IEEE80211_PRIVACY_ANY);
+}
+
+/*
+ * The peer has associated with another access point of the network.  The
+ * supplicant has to hear of it before message 1 of the new handshake, and the
+ * peer wants its answer once message 4 is out, or at once when it needs no
+ * keys: the order of slsi_rx_roamed_ind() in Samsung's GPL driver (rx.c).
+ */
+static void wlbt_peer_roamed(struct exynos_wlbt *w, bool keys)
+{
+	const struct ieee80211_mgmt *resp = (void *)w->roam_resp;
+	const struct ieee80211_mgmt *req = (void *)w->roam_req;
+	struct cfg80211_roam_info info = { };
+	struct cfg80211_bss *bss = NULL;
+	size_t off;
+
+	if (w->roam_resp_len >= 30 && is_valid_ether_addr(resp->bssid)) {
+		flush_work(&w->scan_rep_work);
+		bss = wlbt_roam_bss(w, resp->bssid);
+		if (!bss) {
+			wlbt_scan_collect(w);
+			bss = wlbt_roam_bss(w, resp->bssid);
+		}
+	}
+	if (!bss) {
+		dev_warn(w->dev, "roam: moved to an unknown access point, leaving\n");
+		wlbt_mlme_disconnect(w, w->roam_resp_len >= 30 ? resp->bssid :
+				     w->connect_bssid,
+				     WLAN_REASON_DEAUTH_LEAVING);
+		w->connected = false;
+		w->port_authorized = false;
+		wlbt_eapol_purge(w);
+		netif_carrier_off(w->netdev);
+		cfg80211_disconnected(w->netdev, WLAN_REASON_UNSPECIFIED, NULL, 0,
+				      false, GFP_KERNEL);
+		return;
+	}
+
+	dev_info(w->dev, "roam: %pM -> %pM, %s\n", w->connect_bssid, resp->bssid,
+		 keys ? "new keys needed" : "keys kept");
+	ether_addr_copy(w->connect_bssid, resp->bssid);
+	w->connect_freq = bss->channel->center_freq;
+	w->sta_read = 0;
+	w->roam_m4_done = false;
+	w->roam_res_pending = keys;
+	if (keys)
+		w->port_authorized = false;
+
+	info.links[0].bss = bss;	/* takes the reference */
+	info.links[0].bssid = w->connect_bssid;
+	info.resp_ie = resp->u.assoc_resp.variable;
+	info.resp_ie_len = w->roam_resp_len -
+			   offsetof(struct ieee80211_mgmt, u.assoc_resp.variable);
+	off = ieee80211_is_reassoc_req(req->frame_control) ?
+	      offsetof(struct ieee80211_mgmt, u.reassoc_req.variable) :
+	      offsetof(struct ieee80211_mgmt, u.assoc_req.variable);
+	if (w->roam_req_len > off) {
+		info.req_ie = w->roam_req + off;
+		info.req_ie_len = w->roam_req_len - off;
+	}
+	cfg80211_roamed(w->netdev, &info, GFP_KERNEL);
+	w->roam_req_len = 0;
+
+	if (!keys) {
+		wlbt_mlme_roamed_res(w);
+		if (w->port_authorized)
+			cfg80211_port_authorized(w->netdev, w->connect_bssid,
+						 NULL, 0, GFP_KERNEL);
+	}
+	w->post_connect_done = true;
+	wlbt_eapol_drain(w);
+}
+
 void wlbt_peer_work(struct work_struct *work)
 {
 	struct exynos_wlbt *w = container_of(work, struct exynos_wlbt, peer_work);
 	unsigned long flags;
-	bool cind, cted, disc;
+	bool cind, cted, disc, roamed, keys, m4;
 	u16 status, aid, reason;
 
 	spin_lock_irqsave(&w->hip4_lock, flags);
@@ -1179,6 +1289,11 @@ void wlbt_peer_work(struct work_struct *work)
 	status = w->connect_status;
 	aid = w->peer_aid;
 	reason = w->peer_disconnect_reason;
+	roamed = w->peer_roamed_ind;
+	keys = w->roam_keys;
+	m4 = w->roam_m4_done;
+	w->peer_roamed_ind = false;
+	w->roam_m4_done = false;
 	w->peer_connect_cfm = false;
 	w->peer_connect_ind = false;
 	w->peer_connected_ind = false;
@@ -1273,6 +1388,14 @@ void wlbt_peer_work(struct work_struct *work)
 		wlbt_eapol_drain(w);
 	}
 
+	if (m4 && w->roam_res_pending && !roamed) {
+		w->roam_res_pending = false;
+		wlbt_mlme_roamed_res(w);
+	}
+
+	if (roamed && w->connected && !disc)
+		wlbt_peer_roamed(w, keys);
+
 	if (cted && !netif_carrier_ok(w->netdev)) {
 		wlbt_mlme_connected_res(w, aid);
 		netif_carrier_on(w->netdev);
@@ -1363,6 +1486,8 @@ static int wlbt_cfg_connect(struct wiphy *wiphy, struct net_device *ndev,
 	if (w->peer_dead)
 		return -EIO;
 	w->post_connect_done = false;
+	w->peer_roamed_ind = false;
+	w->roam_res_pending = false;
 	wlbt_eapol_purge(w);
 	struct cfg80211_bss *bss;
 	u8 bssid[ETH_ALEN];
@@ -1561,6 +1686,8 @@ static int wlbt_cfg_disconnect(struct wiphy *wiphy, struct net_device *ndev,
 	w->connected = false;
 	w->port_authorized = false;
 	w->post_connect_done = false;
+	w->peer_roamed_ind = false;
+	w->roam_res_pending = false;
 	wlbt_eapol_purge(w);
 	netif_carrier_off(ndev);
 
@@ -1959,7 +2086,123 @@ wlbt_mgmt_stypes[NUM_NL80211_IFTYPES] = {
 	},
 };
 
+/*
+ * One value of an MLME_GET answer: {le16 psid, le16 length, value, pad to two
+ * bytes}.  The value is one byte with seven bits, or a byte with the length and
+ * then big endian; bit 6 of the first byte marks it as negative.
+ */
+static bool wlbt_mib_value(const u8 *buf, size_t len, u16 psid, s32 *val)
+{
+	size_t off = 0;
+
+	while (off + 4 < len) {
+		u16 vlen = get_unaligned_le16(buf + off + 2);
+		const u8 *v = buf + off + 4;
+		unsigned int i, n;
+		u32 x;
+
+		if (!vlen || off + 4 + vlen > len)
+			return false;
+		if (get_unaligned_le16(buf + off) != psid) {
+			off += 4 + ALIGN(vlen, 2);
+			continue;
+		}
+		if (!(v[0] & 0x80)) {
+			*val = sign_extend32(v[0], 6);
+			return true;
+		}
+		n = v[0] & 0x0f;
+		if (n > 4 || n >= vlen)
+			return false;
+		x = v[0] & 0x40 ? ~0u : 0;
+		for (i = 0; i < n; i++)
+			x = x << 8 | v[1 + i];
+		*val = x;
+		return true;
+	}
+
+	return false;
+}
+
+/* The peer's rate word (Samsung's dev.h, SLSI_FW_API_RATE_*). */
+static bool wlbt_rate_info(u32 fw, struct rate_info *r)
+{
+	static const u16 legacy[] = {
+		0, 10, 20, 55, 60, 90, 110, 120, 180, 240, 360, 480, 540
+	};
+	static const u8 bw[] = {
+		RATE_INFO_BW_20, RATE_INFO_BW_40, RATE_INFO_BW_80, RATE_INFO_BW_160
+	};
+
+	switch (fw & 0xc000) {
+	case 0x4000:
+		if (!(fw & 0x1fff) || (fw & 0x1fff) >= ARRAY_SIZE(legacy))
+			return false;
+		r->legacy = legacy[fw & 0x1fff];
+		return true;
+	case 0x8000:
+		r->flags = RATE_INFO_FLAGS_MCS;
+		r->mcs = fw & 0x3f;
+		break;
+	case 0xc000:
+		r->flags = RATE_INFO_FLAGS_VHT_MCS;
+		r->mcs = fw & 0x0f;
+		r->nss = ((fw >> 4) & 0x7) + 1;
+		break;
+	default:
+		return false;
+	}
+	r->bw = bw[(fw >> 9) & 0x3];
+	if (fw & 0x0100)
+		r->flags |= RATE_INFO_FLAGS_SHORT_GI;
+
+	return true;
+}
+
+static int wlbt_cfg_get_station(struct wiphy *wiphy, struct wireless_dev *wdev,
+				const u8 *mac, struct station_info *sinfo)
+{
+	static const u16 psid[] = {
+		WLBT_PSID_RSSI, WLBT_PSID_TX_RATE, WLBT_PSID_RX_RATE
+	};
+	struct exynos_wlbt *w = wlbt_from_wiphy(wiphy);
+
+	if (!w->connected || !ether_addr_equal(mac, w->connect_bssid))
+		return -ENOENT;
+
+	/* The desktop asks often, and the peer has better things to do. */
+	if (!w->peer_dead &&
+	    (!w->sta_read || time_after(jiffies, w->sta_read + HZ)) &&
+	    !wlbt_mib_get_send(w, psid, ARRAY_SIZE(psid)) &&
+	    wait_for_completion_timeout(&w->mib_done, msecs_to_jiffies(200))) {
+		s32 v;
+
+		w->sta_rssi = 0;
+		w->sta_tx_rate = 0;
+		w->sta_rx_rate = 0;
+		if (wlbt_mib_value(w->mibresp, w->mibresp_len, WLBT_PSID_RSSI, &v))
+			w->sta_rssi = v;
+		if (wlbt_mib_value(w->mibresp, w->mibresp_len, WLBT_PSID_TX_RATE, &v))
+			w->sta_tx_rate = v;
+		if (wlbt_mib_value(w->mibresp, w->mibresp_len, WLBT_PSID_RX_RATE, &v))
+			w->sta_rx_rate = v;
+		w->sta_read = jiffies ?: 1;
+	}
+
+	if (w->sta_read && w->sta_rssi < 0) {
+		sinfo->signal = max(w->sta_rssi, -127);
+		sinfo->filled |= BIT_ULL(NL80211_STA_INFO_SIGNAL);
+	}
+	if (w->sta_read && wlbt_rate_info(w->sta_tx_rate, &sinfo->txrate))
+		sinfo->filled |= BIT_ULL(NL80211_STA_INFO_TX_BITRATE);
+	if (w->sta_read && wlbt_rate_info(w->sta_rx_rate, &sinfo->rxrate))
+		sinfo->filled |= BIT_ULL(NL80211_STA_INFO_RX_BITRATE);
+
+	return 0;
+}
+
 const struct cfg80211_ops wlbt_cfg80211_ops = {
+	.get_station = wlbt_cfg_get_station,
 	.scan = wlbt_cfg_scan,
 	.connect = wlbt_cfg_connect,
 	.disconnect = wlbt_cfg_disconnect,
