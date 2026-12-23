@@ -34,8 +34,10 @@ config SCSI_UFS_READ_ONLY
 	  device. The one exception among the queries is the fDeviceInit flag,
 	  which every boot sets. Writes fail with a write protect error.
 
-	  This is for test kernels: no file system can be written with it.
-	  Say N.
+	  The parameter write_window opens one range of logical blocks, so that
+	  an installer can fill its partition and nothing else.
+
+	  This is for test kernels and installers. Say N.
 
 config SCSI_UFS_CRYPTO
 	bool "UFS Crypto Engine Support"

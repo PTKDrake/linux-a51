@@ -3089,6 +3089,65 @@ static int ufshcd_init_cmd_priv(struct Scsi_Host *host, struct scsi_cmnd *cmd)
  * configuration of the device alone. START STOP UNIT only changes its power
  * mode, and SYNCHRONIZE CACHE has nothing to write back.
  */
+static u64 ufshcd_write_first = 1, ufshcd_write_last;
+
+static int ufshcd_write_window_set(const char *val, const struct kernel_param *kp)
+{
+	u64 first, last;
+
+	if (sscanf(val, "%llu-%llu", &first, &last) != 2 || first > last)
+		return -EINVAL;
+
+	/* closed (last < first) while the two halves do not belong together */
+	WRITE_ONCE(ufshcd_write_last, 0);
+	smp_wmb(); /* before the new first */
+	WRITE_ONCE(ufshcd_write_first, first);
+	smp_wmb(); /* before the new last */
+	WRITE_ONCE(ufshcd_write_last, last);
+	pr_notice("ufshcd: writes allowed in blocks %llu to %llu of LUN 0\n",
+		  first, last);
+	return 0;
+}
+
+static int ufshcd_write_window_get(char *buf, const struct kernel_param *kp)
+{
+	return sysfs_emit(buf, "%llu-%llu\n", ufshcd_write_first,
+			  ufshcd_write_last);
+}
+
+static const struct kernel_param_ops ufshcd_write_window_ops = {
+	.set = ufshcd_write_window_set,
+	.get = ufshcd_write_window_get,
+};
+
+#ifdef CONFIG_SCSI_UFS_READ_ONLY
+module_param_cb(write_window, &ufshcd_write_window_ops, NULL, 0600);
+MODULE_PARM_DESC(write_window,
+		 "FIRST-LAST: the only logical blocks of LUN 0 that may be written (default: none)");
+#endif
+
+/* The whole transfer has to lie in the window */
+static bool ufshcd_write_allowed(const struct scsi_cmnd *cmd)
+{
+	u64 first = READ_ONCE(ufshcd_write_first);
+	u64 last = READ_ONCE(ufshcd_write_last);
+	u64 lba;
+	u32 len;
+
+	if (cmd->device->lun != 0 || first > last)
+		return false;
+
+	if (cmd->cmnd[0] == WRITE_10) {
+		lba = get_unaligned_be32(&cmd->cmnd[2]);
+		len = get_unaligned_be16(&cmd->cmnd[7]);
+	} else {
+		lba = get_unaligned_be64(&cmd->cmnd[2]);
+		len = get_unaligned_be32(&cmd->cmnd[10]);
+	}
+
+	return len && lba >= first && lba <= last && len - 1 <= last - lba;
+}
+
 static bool ufshcd_scsi_cmd_allowed(const struct scsi_cmnd *cmd)
 {
 	if (!IS_ENABLED(CONFIG_SCSI_UFS_READ_ONLY))
@@ -3108,6 +3167,9 @@ static bool ufshcd_scsi_cmd_allowed(const struct scsi_cmnd *cmd)
 	case START_STOP:
 	case SYNCHRONIZE_CACHE:
 		return true;
+	case WRITE_10:
+	case WRITE_16:
+		return ufshcd_write_allowed(cmd);
 	case SERVICE_ACTION_IN_16:
 		return (cmd->cmnd[1] & 0x1f) == SAI_READ_CAPACITY_16;
 	default:
