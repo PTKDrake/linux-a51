@@ -1070,6 +1070,7 @@ static int rt5665_headset_detect(struct snd_soc_component *component, int jack_i
 	struct rt5665_priv *rt5665 = snd_soc_component_get_drvdata(component);
 	struct snd_soc_dapm_context *dapm = snd_soc_component_to_dapm(component);
 	unsigned int sar_hs_type, val;
+	int i;
 
 	if (jack_insert) {
 		snd_soc_dapm_force_enable_pin(dapm, "MICBIAS1");
@@ -1084,7 +1085,8 @@ static int rt5665_headset_detect(struct snd_soc_component *component, int jack_i
 				0x100, 0);
 
 			regmap_read(rt5665->regmap, RT5665_GPIO_STA, &val);
-			while (val & 0x4) {
+			/* a plug that shorts the microphone contact never lets go */
+			for (i = 0; i < 50 && (val & 0x4); i++) {
 				usleep_range(10000, 15000);
 				regmap_read(rt5665->regmap, RT5665_GPIO_STA,
 					&val);
