@@ -1246,7 +1246,7 @@ static void rt5665_jack_detect_handler(struct work_struct *work)
 			/* jack was out, report jack type */
 			rt5665->jack_type =
 				rt5665_headset_detect(rt5665->component, 1);
-		} else {
+		} else if (rt5665->jack_type & SND_JACK_MICROPHONE) {
 			/* jack is already in, report button event */
 			rt5665->jack_type = SND_JACK_HEADSET;
 			btn_type = rt5665_button_detect(rt5665->component);
