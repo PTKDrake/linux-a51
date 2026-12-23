@@ -3,6 +3,20 @@
 # IIO common modules
 #
 
+config EXYNOS9610_CHUB
+	tristate "Samsung Exynos9610 sensor hub"
+	depends on ARCH_EXYNOS || COMPILE_TEST
+	depends on HAS_IOMEM && OF
+	select MFD_SYSCON
+	help
+	  Accelerometer, gyroscope, magnetometer and light sensor behind the
+	  sensor hub (CHUB) of the Exynos 9610 and 9611, a Cortex-M4 that runs
+	  Samsung's firmware.  The firmware comes from the phone's own stock
+	  system and is loaded from /lib/firmware/sensorhub.
+
+	  To compile this driver as a module, choose M here: the module will
+	  be called exynos9610-chub.
+
 source "drivers/iio/common/cros_ec_sensors/Kconfig"
 source "drivers/iio/common/hid-sensors/Kconfig"
 source "drivers/iio/common/inv_sensors/Kconfig"

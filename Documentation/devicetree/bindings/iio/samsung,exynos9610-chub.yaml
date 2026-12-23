@@ -1,0 +1,79 @@
+# SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/iio/samsung,exynos9610-chub.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Samsung Exynos9610 sensor hub
+
+maintainers:
+  - PTKDrake <PTKDrake@users.noreply.github.com>
+
+description:
+  A Cortex-M4 that runs Samsung's firmware and owns the buses of the
+  accelerometer, gyroscope, magnetometer and light sensor.
+
+properties:
+  compatible:
+    const: samsung,exynos9610-chub
+
+  reg:
+    maxItems: 8
+
+  reg-names:
+    items:
+      - const: mailbox
+      - const: sram
+      - const: baaw
+      - const: qch
+      - const: bus-mux
+      - const: dll
+      - const: sysreg
+      - const: cmu
+
+  interrupts:
+    maxItems: 1
+
+  clocks:
+    maxItems: 1
+
+  clock-names:
+    const: i2c
+
+  firmware-name:
+    maxItems: 1
+
+  mount-matrix: true
+
+  sensor-enable-gpios:
+    maxItems: 1
+
+  sensor-3v3-enable-gpios:
+    maxItems: 1
+
+  samsung,accel-position:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    maximum: 7
+    description: How the accelerometer and gyroscope sit on the board
+
+  samsung,mag-position:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    maximum: 7
+    description: How the magnetometer sits on the board
+
+  samsung,mag-matrix:
+    $ref: /schemas/types.yaml#/definitions/uint8-array
+    minItems: 27
+    maxItems: 27
+    description: Soft iron correction of the magnetometer
+
+required:
+  - compatible
+  - reg
+  - reg-names
+  - interrupts
+  - clocks
+  - clock-names
+  - sensor-enable-gpios
+
+unevaluatedProperties: false
