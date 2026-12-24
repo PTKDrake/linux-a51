@@ -50,6 +50,7 @@
 static void __iomem *pmu;
 static DEFINE_PER_CPU_READ_MOSTLY(u32 [CPUIDLE_STATE_MAX], psci_param);
 
+/* RCU watches until cpu_suspend() tells it otherwise. */
 static __cpuidle int exynos9610_power_down(u32 param)
 {
 	void __iomem *conf = pmu + EXYNOS9610_CPU_CONFIGURATION(smp_processor_id());
@@ -71,8 +72,8 @@ static __cpuidle int exynos9610_power_down(u32 param)
 static __cpuidle int exynos9610_enter_idle(struct cpuidle_device *dev,
 					   struct cpuidle_driver *drv, int idx)
 {
-	return CPU_PM_CPU_IDLE_ENTER_PARAM(exynos9610_power_down, idx,
-					   __this_cpu_read(psci_param[idx]));
+	return CPU_PM_CPU_IDLE_ENTER_PARAM_RCU(exynos9610_power_down, idx,
+					       __this_cpu_read(psci_param[idx]));
 }
 
 static const struct of_device_id exynos9610_idle_state_match[] = {
@@ -107,7 +108,7 @@ static int __init exynos9610_idle_read_params(unsigned int cpu, int count)
 static int __init exynos9610_idle_init_cpu(unsigned int cpu)
 {
 	struct cpuidle_driver *drv;
-	int i, ret;
+	int ret;
 
 	drv = kzalloc_obj(*drv);
 	if (!drv)
@@ -132,13 +133,6 @@ static int __init exynos9610_idle_init_cpu(unsigned int cpu)
 	ret = exynos9610_idle_read_params(cpu, drv->state_count);
 	if (ret)
 		goto err;
-
-	/*
-	 * Off until it has run for long on this device:
-	 * echo 0 > /sys/devices/system/cpu/cpuN/cpuidle/state1/disable
-	 */
-	for (i = 1; i < drv->state_count; i++)
-		drv->states[i].flags |= CPUIDLE_FLAG_OFF;
 
 	ret = cpuidle_register(drv, NULL);
 	if (ret)
