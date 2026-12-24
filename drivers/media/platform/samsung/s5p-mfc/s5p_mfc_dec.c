@@ -903,6 +903,23 @@ static int vidioc_decoder_cmd(struct file *file, void *priv,
 			spin_unlock_irqrestore(&dev->irqlock, flags);
 		}
 		break;
+	case V4L2_DEC_CMD_START:
+		if (cmd->flags != 0)
+			return -EINVAL;
+
+		spin_lock_irqsave(&dev->irqlock, flags);
+		if (ctx->state == MFCINST_FINISHING) {
+			spin_unlock_irqrestore(&dev->irqlock, flags);
+			return -EBUSY;
+		}
+		if (ctx->state == MFCINST_FINISHED)
+			ctx->state = MFCINST_RUNNING;
+		if (s5p_mfc_ctx_ready(ctx))
+			set_work_bit(ctx);
+		spin_unlock_irqrestore(&dev->irqlock, flags);
+		vb2_clear_last_buffer_dequeued(&ctx->vq_dst);
+		s5p_mfc_hw_call(dev->mfc_ops, try_run, dev);
+		break;
 	default:
 		return -EINVAL;
 	}
@@ -1138,7 +1155,10 @@ static void s5p_mfc_stop_streaming(struct vb2_queue *q)
 		ctx->dst_queue_cnt = 0;
 		ctx->dpb_flush_flag = 1;
 		ctx->dec_dst_flag = 0;
-		if (IS_MFCV6_PLUS(dev) && (ctx->state == MFCINST_RUNNING)) {
+		/* also after the last frame, or the next one counts as the end */
+		if (IS_MFCV6_PLUS(dev) && (ctx->state == MFCINST_RUNNING ||
+					   ctx->state == MFCINST_FINISHING ||
+					   ctx->state == MFCINST_FINISHED)) {
 			ctx->state = MFCINST_FLUSH;
 			set_work_bit_irqsave(ctx);
 			s5p_mfc_hw_call(dev->mfc_ops, try_run, dev);
@@ -1152,6 +1172,8 @@ static void s5p_mfc_stop_streaming(struct vb2_queue *q)
 		s5p_mfc_cleanup_queue(&ctx->src_queue, &ctx->vq_src);
 		INIT_LIST_HEAD(&ctx->src_queue);
 		ctx->src_queue_cnt = 0;
+		/* a packet of several frames may have been left half way */
+		ctx->consumed_stream = 0;
 	}
 	if (aborted)
 		ctx->state = MFCINST_RUNNING;
