@@ -12,6 +12,10 @@
  * The device only exposes 16-bit registers; they are little endian (SMBus
  * word order), which matches what i2c_smbus_read_word_data() returns and was
  * verified on hardware by reading VBAT/SoC/temperature.
+ *
+ * The gauge's temperature register is that of the chip on the board, next to
+ * the SoC.  The battery's own comes from the charger, which reads the
+ * thermistor in the pack.
  */
 
 #include <linux/bitops.h>
@@ -26,7 +30,6 @@
 #define SM5713_FG_OCV		0x06
 #define SM5713_FG_VBAT		0x07
 #define SM5713_FG_CURRENT	0x08
-#define SM5713_FG_TEMPERATURE	0x09
 #define SM5713_FG_VSYS		0x0b
 
 /* Masks and fixed-point scales */
@@ -34,7 +37,6 @@
 #define SM5713_FG_SIGN		BIT(15)
 #define SM5713_FG_SOC_INT	GENMASK(14, 8)
 #define SM5713_FG_SOC_FRAC	GENMASK(7, 0)
-#define SM5713_FG_TEMP_DATA	GENMASK(14, 4)
 
 struct sm5713_fg {
 	struct device *dev;
@@ -67,22 +69,6 @@ static int sm5713_fg_read_soc(struct sm5713_fg *fg, int *decipercent)
 
 	*decipercent = FIELD_GET(SM5713_FG_SOC_INT, reg) * 10;
 	*decipercent += (FIELD_GET(SM5713_FG_SOC_FRAC, reg) * 10) / 256;
-
-	return 0;
-}
-
-static int sm5713_fg_read_temp(struct sm5713_fg *fg, int *decidegc)
-{
-	unsigned int reg;
-	int ret;
-
-	ret = regmap_read(fg->regmap, SM5713_FG_TEMPERATURE, &reg);
-	if (ret)
-		return ret;
-
-	*decidegc = DIV_ROUND_CLOSEST(FIELD_GET(SM5713_FG_TEMP_DATA, reg) * 10, 16);
-	if (reg & SM5713_FG_SIGN)
-		*decidegc = -*decidegc;
 
 	return 0;
 }
@@ -142,11 +128,7 @@ static int sm5713_fg_get_property(struct power_supply *psy,
 		val->intval = value * 1000;
 		return 0;
 	case POWER_SUPPLY_PROP_TEMP:
-		ret = sm5713_fg_read_temp(fg, &value);
-		if (ret)
-			return ret;
-		val->intval = value;
-		return 0;
+		return power_supply_get_property_from_supplier(psy, psp, val);
 	default:
 		return -EINVAL;
 	}
@@ -206,6 +188,8 @@ static int sm5713_fg_probe(struct i2c_client *client)
 		return dev_err_probe(dev, -ENODEV, "bad device ID 0x%x\n", id);
 
 	psy_cfg.drv_data = fg;
+	/* power-supplies: the charger */
+	psy_cfg.fwnode = dev_fwnode(dev);
 	fg->battery = devm_power_supply_register(dev, &sm5713_fg_desc, &psy_cfg);
 	if (IS_ERR(fg->battery))
 		return dev_err_probe(dev, PTR_ERR(fg->battery),

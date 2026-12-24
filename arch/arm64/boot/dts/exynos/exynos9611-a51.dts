@@ -751,6 +751,7 @@
 	fuel_gauge: fuel-gauge@71 {
 		compatible = "siliconmitus,sm5713-fuelgauge";
 		reg = <0x71>;
+		power-supplies = <&charger>;
 	};
 
 	charger: charger@49 {

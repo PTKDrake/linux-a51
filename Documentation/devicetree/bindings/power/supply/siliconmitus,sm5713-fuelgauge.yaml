@@ -9,11 +9,13 @@ title: Silicon Mitus SM5713 fuel gauge
 maintainers:
   - Bao Anh <baoanh@example.com>
 
+allOf:
+  - $ref: power-supply.yaml#
+
 description: |
   The SM5713 is a companion chip found on Samsung Exynos9610/9611 boards that
   combines a switch-mode charger, a fuel gauge and a MUIC.  The fuel gauge has
-  its own I2C address and reports battery capacity, voltage, current and
-  temperature.
+  its own I2C address and reports battery capacity, voltage and current.
 
 properties:
   compatible:
@@ -22,11 +24,14 @@ properties:
   reg:
     maxItems: 1
 
+  power-supplies:
+    description: The charger, which reads the thermistor of the battery pack.
+
 required:
   - compatible
   - reg
 
-additionalProperties: false
+unevaluatedProperties: false
 
 examples:
   - |
