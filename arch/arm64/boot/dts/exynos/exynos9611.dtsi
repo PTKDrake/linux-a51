@@ -1557,6 +1557,32 @@
 		#power-domain-cells = <0>;
 	};
 
+	/*
+	 * Video codec, MFC v12.2: exynos9610-mfc.dtsi and exynos9610-sysmmu.dtsi
+	 * in Samsung's kernel.  The boot chain leaves the domain powered and the
+	 * clocks running, so neither is described yet.
+	 */
+	sysmmu_mfc0: sysmmu@12c70000 {
+		compatible = "samsung,exynos9610-sysmmu", "samsung,exynos-sysmmu";
+		reg = <0x0 0x12c70000 0x9000>;
+		interrupts = <GIC_SPI 181 IRQ_TYPE_LEVEL_HIGH>;
+		#iommu-cells = <0>;
+	};
+
+	sysmmu_mfc1: sysmmu@12c90000 {
+		compatible = "samsung,exynos9610-sysmmu", "samsung,exynos-sysmmu";
+		reg = <0x0 0x12c90000 0x9000>;
+		interrupts = <GIC_SPI 183 IRQ_TYPE_LEVEL_HIGH>;
+		#iommu-cells = <0>;
+	};
+
+	mfc: codec@12c30000 {
+		compatible = "samsung,exynos9610-mfc";
+		reg = <0x0 0x12c30000 0x10000>;
+		interrupts = <GIC_SPI 175 IRQ_TYPE_LEVEL_HIGH>;
+		iommus = <&sysmmu_mfc0>, <&sysmmu_mfc1>;
+	};
+
 	decon: display-controller@148b0000 {
 		compatible = "samsung,exynos9610-decon";
 		reg = <0x0 0x148b0000 0x10000>,
