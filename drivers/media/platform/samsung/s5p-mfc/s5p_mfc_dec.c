@@ -940,6 +940,7 @@ static int s5p_mfc_queue_setup(struct vb2_queue *vq,
 	struct s5p_mfc_ctx *ctx = vb2_get_drv_priv(vq);
 	struct s5p_mfc_dev *dev = ctx->dev;
 	const struct v4l2_format_info *format;
+	unsigned int extra;
 
 	/* Video output for decoding (source)
 	 * this can be set after getting an instance */
@@ -966,8 +967,9 @@ static int s5p_mfc_queue_setup(struct vb2_queue *vq,
 		/* Setup buffer count */
 		if (*buf_count < ctx->pb_count)
 			*buf_count = ctx->pb_count;
-		if (*buf_count > ctx->pb_count + MFC_MAX_EXTRA_DPB)
-			*buf_count = ctx->pb_count + MFC_MAX_EXTRA_DPB;
+		extra = IS_MFCV12(dev) ? MFC_MAX_EXTRA_DPB_V12 : MFC_MAX_EXTRA_DPB;
+		if (*buf_count > ctx->pb_count + extra)
+			*buf_count = ctx->pb_count + extra;
 		if (*buf_count > MFC_MAX_BUFFERS)
 			*buf_count = MFC_MAX_BUFFERS;
 	} else {

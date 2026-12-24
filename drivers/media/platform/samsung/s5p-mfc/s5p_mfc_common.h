@@ -43,6 +43,8 @@
 
 /* MFC definitions */
 #define MFC_MAX_EXTRA_DPB       5
+/* A browser holds on to that many frames while it shows them */
+#define MFC_MAX_EXTRA_DPB_V12	16
 #define MFC_MAX_BUFFERS		32
 #define MFC_NUM_CONTEXTS	4
 /* Interrupt timeout */
