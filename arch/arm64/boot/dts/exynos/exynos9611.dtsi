@@ -581,6 +581,12 @@
 		#size-cells = <0>;
 
 		/*
+		 * capacity-dmips-mhz is the vendor device tree's capacity-mips
+		 * (energy-data: A53 230, A73 480).  Only the ratio counts: without
+		 * it the scheduler takes all eight cores for equal.
+		 */
+
+		/*
 		 * CPU-map grouping:
 		 * notes/device-dump/20261026-1937/live-device-tree.dts:9146-9382.
 		 */
@@ -664,6 +670,7 @@
 			device_type = "cpu";
 			compatible = "arm,cortex-a53", "arm,armv8";
 			reg = <0x0 0x0>;
+			capacity-dmips-mhz = <230>;
 			enable-method = "psci";
 			#cooling-cells = <2>;
 		};
@@ -676,6 +683,7 @@
 			device_type = "cpu";
 			compatible = "arm,cortex-a53", "arm,armv8";
 			reg = <0x0 0x1>;
+			capacity-dmips-mhz = <230>;
 			enable-method = "psci";
 			#cooling-cells = <2>;
 		};
@@ -688,6 +696,7 @@
 			device_type = "cpu";
 			compatible = "arm,cortex-a53", "arm,armv8";
 			reg = <0x0 0x2>;
+			capacity-dmips-mhz = <230>;
 			enable-method = "psci";
 			#cooling-cells = <2>;
 		};
@@ -700,6 +709,7 @@
 			device_type = "cpu";
 			compatible = "arm,cortex-a53", "arm,armv8";
 			reg = <0x0 0x3>;
+			capacity-dmips-mhz = <230>;
 			enable-method = "psci";
 			#cooling-cells = <2>;
 		};
@@ -712,6 +722,7 @@
 			device_type = "cpu";
 			compatible = "arm,cortex-a73", "arm,armv8";
 			reg = <0x0 0x100>;
+			capacity-dmips-mhz = <480>;
 			enable-method = "psci";
 			#cooling-cells = <2>;
 		};
@@ -724,6 +735,7 @@
 			device_type = "cpu";
 			compatible = "arm,cortex-a73", "arm,armv8";
 			reg = <0x0 0x101>;
+			capacity-dmips-mhz = <480>;
 			enable-method = "psci";
 			#cooling-cells = <2>;
 		};
@@ -736,6 +748,7 @@
 			device_type = "cpu";
 			compatible = "arm,cortex-a73", "arm,armv8";
 			reg = <0x0 0x102>;
+			capacity-dmips-mhz = <480>;
 			enable-method = "psci";
 			#cooling-cells = <2>;
 		};
@@ -748,6 +761,7 @@
 			device_type = "cpu";
 			compatible = "arm,cortex-a73", "arm,armv8";
 			reg = <0x0 0x103>;
+			capacity-dmips-mhz = <480>;
 			enable-method = "psci";
 			#cooling-cells = <2>;
 		};
