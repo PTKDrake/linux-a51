@@ -124,7 +124,13 @@
 /* S2MPU09 buck layout, from mfd/samsung/s2mpu09-regulator.h. */
 #define CPUCL_BUCK_MIN_UV	300000
 #define CPUCL_BUCK_STEP_UV	6250
-#define CPUCL_BUCK_RAMP_US	12000	/* regulator-ramp-delay of the vendor DT */
+/*
+ * The slowest ramp the PMIC can be set to is 6 mV/us (BUCKRAMP1, 0x2e), the
+ * vendor uses 12: regulator-ramp-delay = <12000>, in uV/us. Count on half of the
+ * slowest and add some time for the rail to settle.
+ */
+#define CPUCL_BUCK_RAMP_UV_US	3000
+#define CPUCL_BUCK_SETTLE_US	30
 #define CPUCL_PMIC_CHAN		2
 #define CPUCL_PMIC_TYPE		1
 
@@ -233,10 +239,9 @@ MODULE_PARM_DESC(loud, "Log every rate change and rail write");
  * ceiling many times a second: schedutil maps utilisation against the maximum
  * frequency the CPU advertises, so anything above half of it lands on the
  * ceiling, and the next sample lands back on the minimum.  Following that with
- * the rail means a PMIC ramp - twelve milliseconds during which the cluster
- * cannot speed up - on every hop, which is exactly the wrong way round: the
- * voltage is then high while the cluster is slow, and the frequency change waits
- * for it.
+ * the rail means two PMIC transfers and a ramp on every hop, which is exactly the
+ * wrong way round: the voltage is then high while the cluster is slow, and the
+ * frequency change waits for it.
  *
  * Holding the rail for longer than a hop makes each hop a plain PLL change, and
  * the rail still comes down as soon as the cluster has settled at a lower
@@ -256,7 +261,7 @@ MODULE_PARM_DESC(boost_only, "Only ever raise the CPU rails, never lower them");
  * Largest rail change the debugfs probe writes in one go, in selector steps (one
  * step is 6.25 mV).  The normal path writes the target in a single register
  * write and lets the PMIC ramp - which is what the vendor regulator does, and
- * what keeps a full-range change at one 12 ms ramp instead of eight.  The probe
+ * what keeps a full-range change at one transfer and ramp instead of eight.  The probe
  * defaults to small steps because walking a rail by hand is how the floor was
  * measured and a jump hides where it is.
  */
@@ -652,12 +657,16 @@ static int cpucl_buck_slew(struct exynos9610_cpucl *c, unsigned int uvolt,
 		 * Only a raise has to be waited for: the clock is moved after
 		 * the rail is up, and a step asked for before the previous one
 		 * settled would ramp from an unknown point.  A drop happens once
-		 * the cores are already slower than before, so the buck can take
-		 * its 12 ms on its own while the next request is served.
+		 * the cores are already slower than before, so the buck can
+		 * ramp on its own while the next request is served.
 		 */
-		if (wait)
-			usleep_range(CPUCL_BUCK_RAMP_US,
-				     CPUCL_BUCK_RAMP_US + 2000);
+		if (wait) {
+			unsigned int us = CPUCL_BUCK_SETTLE_US +
+				DIV_ROUND_UP(delta * CPUCL_BUCK_STEP_UV,
+					     CPUCL_BUCK_RAMP_UV_US);
+
+			usleep_range(us, us + 50);
+		}
 
 		old = next;
 		n++;
