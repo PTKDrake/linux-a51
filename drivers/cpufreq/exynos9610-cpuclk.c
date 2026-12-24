@@ -125,9 +125,9 @@
 #define CPUCL_BUCK_MIN_UV	300000
 #define CPUCL_BUCK_STEP_UV	6250
 /*
- * The slowest ramp the PMIC can be set to is 6 mV/us (BUCKRAMP1, 0x2e), the
- * vendor uses 12: regulator-ramp-delay = <12000>, in uV/us. Count on half of the
- * slowest and add some time for the rail to settle.
+ * The boot chain leaves the PMIC at its slowest ramp, 6 mV/us (BUCKRAMP1, 0x2e,
+ * reads 0); the vendor kernel sets 12: regulator-ramp-delay = <12000>, in uV/us.
+ * Count on half of the slowest and add some time for the rail to settle.
  */
 #define CPUCL_BUCK_RAMP_UV_US	3000
 #define CPUCL_BUCK_SETTLE_US	30
