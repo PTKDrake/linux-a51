@@ -545,8 +545,15 @@ static void s5p_mfc_handle_seq_done(struct s5p_mfc_ctx *ctx,
 		else
 			ctx->state = MFCINST_HEAD_PARSED;
 
-		if ((ctx->codec_mode == S5P_MFC_CODEC_H264_DEC ||
-			ctx->codec_mode == S5P_MFC_CODEC_H264_MVC_DEC) &&
+		if (IS_MFCV12(dev) &&
+		    (ctx->codec_mode == S5P_MFC_CODEC_VP8_DEC ||
+		     ctx->codec_mode == S5P_MFC_CODEC_VP9_DEC)) {
+			/* The header is a part of the first key frame */
+			ctx->head_processed = 0;
+		} else if ((ctx->codec_mode == S5P_MFC_CODEC_H264_DEC ||
+			ctx->codec_mode == S5P_MFC_CODEC_H264_MVC_DEC ||
+			(IS_MFCV12(dev) &&
+			 ctx->codec_mode == S5P_MFC_CODEC_HEVC_DEC)) &&
 				!list_empty(&ctx->src_queue)) {
 			struct s5p_mfc_buf *src_buf;
 
