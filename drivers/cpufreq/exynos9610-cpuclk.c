@@ -425,7 +425,7 @@ static int cpucl_pll_disable(struct exynos9610_cpucl *c)
 	writel(readl(con0) & ~PLL_ENABLE, con0);
 
 	/* The VCO has to stop before it can be started again. */
-	usleep_range(20, 40);
+	udelay(20);
 
 	return 0;
 }
@@ -504,6 +504,15 @@ static int cpucl_relock(struct exynos9610_cpucl *c, unsigned long hz)
 	 * one serialises the two clusters, whose lock waits interfere.
 	 */
 	guard(mutex)(&cpucl_relock_lock);
+
+	/*
+	 * From here until the mux is back on the PLL the cluster runs from the
+	 * 26 MHz oscillator, some 0.35 ms. Nothing else may run on this core
+	 * meanwhile: an interrupt with a burst of Wi-Fi packets behind it takes
+	 * hundreds of milliseconds at that rate, with the whole cluster and
+	 * every interrupt that CPU 0 serves waiting for its end.
+	 */
+	guard(irqsave)();
 
 	/* Take the cluster off the PLL; SW_USER selects OSCCLK here. */
 	writel(readl(mux) | MUX_PLL_SEL, mux);
