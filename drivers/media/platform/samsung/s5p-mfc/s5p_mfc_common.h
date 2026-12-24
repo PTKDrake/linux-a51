@@ -234,6 +234,8 @@ struct s5p_mfc_variant {
 	const char	*clk_names[MFC_MAX_CLOCKS];
 	int		num_clocks;
 	bool		use_clock_gating;
+	/* keep the pool in the low IOVA range, buffers above it */
+	bool low_iova;
 };
 
 /**

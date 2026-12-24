@@ -19,6 +19,7 @@ properties:
     oneOf:
       - enum:
           - samsung,exynos5433-mfc        # Exynos5433
+          - samsung,exynos9610-mfc        # Exynos9610, Exynos9611
           - samsung,mfc-v5                # Exynos4
           - samsung,mfc-v6                # Exynos5
           - samsung,mfc-v7                # Exynos5420

@@ -1219,6 +1219,9 @@ static int s5p_mfc_configure_common_memory(struct s5p_mfc_dev *mfc_dev)
 {
 	struct device *dev = &mfc_dev->plat_dev->dev;
 	unsigned long mem_size = SZ_4M;
+	void *guard = NULL;
+	dma_addr_t guard_dma;
+	bool low_pool = false;
 
 	if (IS_ENABLED(CONFIG_DMA_CMA) || exynos_is_iommu_available(dev))
 		mem_size = SZ_8M;
@@ -1230,8 +1233,26 @@ static int s5p_mfc_configure_common_memory(struct s5p_mfc_dev *mfc_dev)
 	if (!mfc_dev->mem_bitmap)
 		return -ENOMEM;
 
+	/*
+	 * The firmware wants every buffer above its own base address and below
+	 * 0xff800000, while the IOMMU layer hands out addresses from the top
+	 * down.  Keep the pool in the lowest GiB and the rest between 1 and
+	 * 2 GiB; the guard makes the allocator start from the top again.
+	 * Based on drivers/media/platform/samsung/s5p-mfc/s5p_mfc.c from
+	 * omnipha/linux-samsung-s10-exynos9820 at 9eced5dd6.
+	 */
+	if (mfc_dev->variant->low_iova && exynos_is_iommu_available(dev) &&
+	    !dma_set_mask_and_coherent(dev, DMA_BIT_MASK(31))) {
+		guard = dma_alloc_coherent(dev, SZ_256K, &guard_dma, GFP_KERNEL);
+		low_pool = !dma_set_coherent_mask(dev, DMA_BIT_MASK(30));
+	}
+
 	mfc_dev->mem_virt = dma_alloc_coherent(dev, mem_size,
 					       &mfc_dev->mem_base, GFP_KERNEL);
+	if (low_pool)
+		dma_set_coherent_mask(dev, DMA_BIT_MASK(31));
+	if (guard)
+		dma_free_coherent(dev, SZ_256K, guard, guard_dma);
 	if (!mfc_dev->mem_virt) {
 		bitmap_free(mfc_dev->mem_bitmap);
 		dev_err(dev, "failed to preallocate %ld MiB for the firmware and context buffers\n",
@@ -1705,6 +1726,31 @@ static struct s5p_mfc_variant mfc_drvdata_v12 = {
 	.num_clocks	= 1,
 };
 
+static struct s5p_mfc_buf_size_v6 mfc_buf_size_exynos9610 = {
+	.dev_ctx        = MFC_CTX_BUF_SIZE_V12,
+	.h264_dec_ctx   = MFC_H264_DEC_CTX_BUF_SIZE_V12,
+	.other_dec_ctx  = MFC_CTX_BUF_SIZE_9610,
+	.h264_enc_ctx   = MFC_H264_ENC_CTX_BUF_SIZE_V12,
+	.hevc_enc_ctx   = MFC_CTX_BUF_SIZE_9610,
+	.other_enc_ctx  = MFC_CTX_BUF_SIZE_9610,
+};
+
+static struct s5p_mfc_buf_size buf_size_exynos9610 = {
+	.fw     = MAX_FW_SIZE_V12,
+	.cpb    = MAX_CPB_SIZE_9610,
+	.priv   = &mfc_buf_size_exynos9610,
+};
+
+/* The boot chain leaves the clocks on and hardware gates them: none here. */
+static struct s5p_mfc_variant mfc_drvdata_exynos9610 = {
+	.version        = MFC_VERSION_V12,
+	.version_bit    = MFC_V12_BIT,
+	.port_num       = MFC_NUM_PORTS_V12,
+	.buf_size       = &buf_size_exynos9610,
+	.fw_name[0]     = "mfc_fw.bin",
+	.low_iova       = true,
+};
+
 static const struct of_device_id exynos_mfc_match[] = {
 	{
 		.compatible = "samsung,mfc-v5",
@@ -1730,6 +1776,9 @@ static const struct of_device_id exynos_mfc_match[] = {
 	}, {
 		.compatible = "tesla,fsd-mfc",
 		.data = &mfc_drvdata_v12,
+	}, {
+		.compatible = "samsung,exynos9610-mfc",
+		.data = &mfc_drvdata_exynos9610,
 	},
 	{},
 };

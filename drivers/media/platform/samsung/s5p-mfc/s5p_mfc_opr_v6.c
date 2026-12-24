@@ -512,7 +512,11 @@ static void s5p_mfc_dec_calc_dpb_size_v6(struct s5p_mfc_ctx *ctx)
 		break;
 	}
 
-	if (IS_MFCV8_PLUS(ctx->dev)) {
+	if (IS_MFCV12(ctx->dev)) {
+		ctx->luma_size += S5P_FIMV_D_ALIGN_PLANE_SIZE_V12;
+		ctx->chroma_size += S5P_FIMV_D_ALIGN_PLANE_SIZE_V12;
+		ctx->chroma_size_1 += S5P_FIMV_D_ALIGN_PLANE_SIZE_V12;
+	} else if (IS_MFCV8_PLUS(ctx->dev)) {
 		/* MFCv8 needs additional 64 bytes for luma,chroma dpb*/
 		ctx->luma_size += S5P_FIMV_D_ALIGN_PLANE_SIZE_V8;
 		ctx->chroma_size += S5P_FIMV_D_ALIGN_PLANE_SIZE_V8;

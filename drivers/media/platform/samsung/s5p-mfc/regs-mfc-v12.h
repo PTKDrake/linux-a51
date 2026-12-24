@@ -29,6 +29,10 @@
 #define MFC_CHROMA_PAD_BYTES_V12        256
 #define S5P_FIMV_D_ALIGN_PLANE_SIZE_V12 256
 
+/* Exynos9610 (MFC v12.2): the sizes Samsung's driver gives this firmware */
+#define MFC_CTX_BUF_SIZE_9610		(50 * SZ_1K)
+#define MAX_CPB_SIZE_9610		(3 * SZ_1M)
+
 /* Encoder buffer size for MFCv12 */
 #define ENC_V120_BASE_SIZE(x, y) \
 	((((x) + 3) * ((y) + 3) * 8) \
