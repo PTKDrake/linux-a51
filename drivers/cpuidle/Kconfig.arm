@@ -101,6 +101,17 @@ config ARM_EXYNOS_CPUIDLE
 	help
 	  Select this to enable cpuidle for Exynos processors.
 
+config ARM_EXYNOS9610_CPUIDLE
+	bool "CPU Idle Driver for Samsung Exynos 9610/9611"
+	depends on ARCH_EXYNOS && ARM64
+	depends on ARM_PSCI_FW && !ARM_PSCI_CPUIDLE
+	select CPU_IDLE_MULTIPLE_DRIVERS
+	select DT_IDLE_STATES
+	help
+	  Select this to power down idle cores on Samsung Exynos 9610/9611.
+	  The PSCI firmware of these SoCs expects the kernel to switch the
+	  power gate of the core, which the generic PSCI driver does not do.
+
 config ARM_MVEBU_V7_CPUIDLE
 	bool "CPU Idle Driver for mvebu v7 family processors"
 	depends on (ARCH_MVEBU || COMPILE_TEST) && !ARM64
