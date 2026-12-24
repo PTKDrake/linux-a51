@@ -494,6 +494,18 @@ static void s5p_mfc_dec_calc_dpb_size_v6(struct s5p_mfc_ctx *ctx)
 			ctx->img_height, ctx->buf_width, ctx->buf_height);
 
 	switch (ctx->dst_fmt->fourcc) {
+	case V4L2_PIX_FMT_NV12:
+		/*
+		 * The codec works on pairs of macroblock rows, and the chroma
+		 * starts right after the luma: keep the odd row out of it.
+		 * GPUs want lines in multiples of 64 bytes.
+		 */
+		ctx->buf_height = ALIGN(ctx->img_height, 32);
+		ctx->stride[0] = ALIGN(ctx->img_width, 64);
+		ctx->stride[1] = ctx->stride[0];
+		ctx->luma_size = calc_plane(ctx->stride[0], ctx->img_height);
+		ctx->chroma_size = calc_plane(ctx->stride[1], (ctx->img_height / 2));
+		break;
 	case V4L2_PIX_FMT_NV12M:
 	case V4L2_PIX_FMT_NV21M:
 		ctx->stride[0] = ALIGN(ctx->img_width, S5P_FIMV_NV12MT_HALIGN_V6);

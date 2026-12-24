@@ -43,6 +43,13 @@ static const struct s5p_mfc_fmt formats[] = {
 		.versions	= MFC_V5_BIT,
 	},
 	{
+		.fourcc		= V4L2_PIX_FMT_NV12,
+		.codec_mode	= S5P_MFC_CODEC_NONE,
+		.type		= MFC_FMT_RAW,
+		.num_planes	= 1,
+		.versions	= MFC_V12_BIT,
+	},
+	{
 		.fourcc		= V4L2_PIX_FMT_NV12M,
 		.codec_mode	= S5P_MFC_CODEC_NONE,
 		.type		= MFC_FMT_RAW,
@@ -375,8 +382,12 @@ static int vidioc_g_fmt(struct file *file, void *priv, struct v4l2_format *f)
 		pix_mp->pixelformat = ctx->dst_fmt->fourcc;
 		pix_mp->plane_fmt[0].bytesperline = ctx->stride[0];
 		pix_mp->plane_fmt[0].sizeimage = ctx->luma_size;
-		pix_mp->plane_fmt[1].bytesperline = ctx->stride[1];
-		pix_mp->plane_fmt[1].sizeimage = ctx->chroma_size;
+		if (ctx->dst_fmt->fourcc == V4L2_PIX_FMT_NV12) {
+			pix_mp->plane_fmt[0].sizeimage = s5p_mfc_nv12_size(ctx);
+		} else {
+			pix_mp->plane_fmt[1].bytesperline = ctx->stride[1];
+			pix_mp->plane_fmt[1].sizeimage = ctx->chroma_size;
+		}
 		if (ctx->dst_fmt->fourcc == V4L2_PIX_FMT_YUV420M || ctx->dst_fmt->fourcc ==
 				V4L2_PIX_FMT_YVU420M) {
 			pix_mp->plane_fmt[2].bytesperline = ctx->stride[2];
@@ -460,6 +471,10 @@ static int vidioc_s_fmt(struct file *file, void *priv, struct v4l2_format *f)
 	if (f->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
 		/* dst_fmt is validated by call to vidioc_try_fmt */
 		ctx->dst_fmt = find_format(f, MFC_FMT_RAW);
+		/* The sizes were worked out for the format before this one */
+		if (IS_MFCV12(dev) && ctx->state == MFCINST_HEAD_PARSED &&
+		    ctx->capture_state == QUEUE_FREE)
+			s5p_mfc_hw_call(dev->mfc_ops, dec_calc_dpb_size, ctx);
 		ret = 0;
 		goto out;
 	} else if (f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
@@ -962,7 +977,7 @@ static int s5p_mfc_queue_setup(struct vb2_queue *vq,
 			mfc_err("invalid format\n");
 			return -EINVAL;
 		}
-		*plane_count = format->comp_planes;
+		*plane_count = format->mem_planes;
 
 		/* Setup buffer count */
 		if (*buf_count < ctx->pb_count)
@@ -981,6 +996,11 @@ static int s5p_mfc_queue_setup(struct vb2_queue *vq,
 						*buf_count, *plane_count);
 	if (ctx->state == MFCINST_HEAD_PARSED &&
 	    vq->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
+		if (ctx->dst_fmt->fourcc == V4L2_PIX_FMT_NV12) {
+			psize[0] = s5p_mfc_nv12_size(ctx);
+			alloc_devs[0] = ctx->dev->mem_dev[BANK_L_CTX];
+			return 0;
+		}
 		psize[0] = ctx->luma_size;
 		psize[1] = ctx->chroma_size;
 		if (ctx->dst_fmt->fourcc == V4L2_PIX_FMT_YUV420M || ctx->dst_fmt->fourcc ==
@@ -1021,8 +1041,13 @@ static int s5p_mfc_buf_init(struct vb2_buffer *vb)
 				return -EINVAL;
 			}
 		}
-		if (vb2_plane_size(vb, 0) < ctx->luma_size ||
-			vb2_plane_size(vb, 1) < ctx->chroma_size) {
+		if (ctx->dst_fmt->fourcc == V4L2_PIX_FMT_NV12) {
+			if (vb2_plane_size(vb, 0) < s5p_mfc_nv12_size(ctx)) {
+				mfc_err("Plane buffer (CAPTURE) is too small\n");
+				return -EINVAL;
+			}
+		} else if (vb2_plane_size(vb, 0) < ctx->luma_size ||
+			   vb2_plane_size(vb, 1) < ctx->chroma_size) {
 			mfc_err("Plane buffer (CAPTURE) is too small\n");
 			return -EINVAL;
 		}
@@ -1037,7 +1062,12 @@ static int s5p_mfc_buf_init(struct vb2_buffer *vb)
 		ctx->dst_bufs[i].b = vbuf;
 		ctx->dst_bufs[i].cookie.raw.luma =
 					vb2_dma_contig_plane_dma_addr(vb, 0);
-		ctx->dst_bufs[i].cookie.raw.chroma =
+		if (ctx->dst_fmt->fourcc == V4L2_PIX_FMT_NV12)
+			ctx->dst_bufs[i].cookie.raw.chroma =
+					ctx->dst_bufs[i].cookie.raw.luma +
+					s5p_mfc_nv12_chroma(ctx);
+		else
+			ctx->dst_bufs[i].cookie.raw.chroma =
 					vb2_dma_contig_plane_dma_addr(vb, 1);
 		if (ctx->dst_fmt->fourcc == V4L2_PIX_FMT_YUV420M || ctx->dst_fmt->fourcc ==
 				V4L2_PIX_FMT_YVU420M) {

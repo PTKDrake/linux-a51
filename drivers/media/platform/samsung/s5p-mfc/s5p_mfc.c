@@ -353,7 +353,8 @@ static void s5p_mfc_handle_frame_new(struct s5p_mfc_ctx *ctx, unsigned int err)
 				dst_buf->b->field =
 							V4L2_FIELD_INTERLACED;
 			vb2_set_plane_payload(&dst_buf->b->vb2_buf, 0,
-						ctx->luma_size);
+				ctx->dst_fmt->fourcc == V4L2_PIX_FMT_NV12 ?
+				s5p_mfc_nv12_size(ctx) : ctx->luma_size);
 			vb2_set_plane_payload(&dst_buf->b->vb2_buf, 1,
 						ctx->chroma_size);
 			clear_bit(dst_buf->b->vb2_buf.index,

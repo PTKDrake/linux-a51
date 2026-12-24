@@ -812,4 +812,15 @@ void s5p_mfc_cleanup_queue(struct list_head *lh, struct vb2_queue *vq);
 
 #define MFC_V10PLUS_BITS	(MFC_V10_BIT | MFC_V12_BIT)
 
+/* One buffer for both planes: the chroma follows the last luma line. */
+static inline unsigned int s5p_mfc_nv12_chroma(struct s5p_mfc_ctx *ctx)
+{
+	return ctx->stride[0] * ctx->buf_height;
+}
+
+static inline unsigned int s5p_mfc_nv12_size(struct s5p_mfc_ctx *ctx)
+{
+	return s5p_mfc_nv12_chroma(ctx) + ctx->chroma_size;
+}
+
 #endif /* S5P_MFC_COMMON_H_ */
