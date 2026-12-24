@@ -577,6 +577,45 @@ void wlbt_scan_work(struct work_struct *work)
 	cfg80211_scan_done(req, &info);
 }
 
+static int wlbt_mlme_del_scan(struct exynos_wlbt *w, u16 scan_id)
+{
+	u8 sig[sizeof(struct wlbt_fapi_hdr) + 16] = { };
+	struct wlbt_fapi_hdr hdr = { };
+
+	/* interface 0, like the request that started it */
+	put_unaligned_le16(scan_id, sig + sizeof(hdr) + 2);
+
+	hdr.id = cpu_to_le16(FAPI_MLME_DEL_SCAN_REQ);
+	hdr.sender_pid = cpu_to_le16(FAPI_SENDER_PID);
+	memcpy(sig, &hdr, sizeof(hdr));
+
+	return wlbt_hip4_send(w, true, sig, sizeof(sig), NULL, 0);
+}
+
+/*
+ * End a running scan before the interface goes down.  cfg80211 completes the
+ * request by itself then, but holds its message back until the driver has
+ * reported too, and refuses every scan until that message is out.  A report
+ * that comes after the interface is down no longer releases it.
+ */
+void wlbt_scan_abort(struct exynos_wlbt *w)
+{
+	struct cfg80211_scan_info info = { .aborted = true };
+	struct cfg80211_scan_request *req;
+
+	/* one that already runs reports the scan itself */
+	cancel_delayed_work_sync(&w->scan_work);
+
+	req = w->scan_req;
+	if (!req)
+		return;
+	w->scan_req = NULL;
+
+	if (!w->peer_dead)
+		wlbt_mlme_del_scan(w, w->scan_id);
+	cfg80211_scan_done(req, &info);
+}
+
 static int wlbt_cfg_scan(struct wiphy *wiphy,
 			 struct cfg80211_scan_request *request)
 {

@@ -27,6 +27,7 @@ static int wlbt_net_stop(struct net_device *ndev)
 {
 	netif_stop_queue(ndev);
 	netif_carrier_off(ndev);
+	wlbt_scan_abort(wlbt_from_netdev(ndev));
 	return 0;
 }
 

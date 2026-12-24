@@ -465,6 +465,7 @@ struct wlbt_hip4_q {
 /* FAPI signals name this side as the sender (mlme.c:3545). */
 #define FAPI_SENDER_PID			0xc001
 #define FAPI_MLME_ADD_SCAN_REQ		0x2005
+#define FAPI_MLME_DEL_SCAN_REQ		0x2006
 #define FAPI_MLME_ADD_INFO_ELEMENTS_REQ	0x2004
 /* The peer reads the elements named this way as the link's own description. */
 #define FAPI_PURPOSE_ASSOCIATION_REQUEST	0x0010
@@ -1164,6 +1165,7 @@ void wlbt_sae_retry_work(struct work_struct *work);
 void wlbt_sae_work(struct work_struct *work);
 void wlbt_scan_rep_work(struct work_struct *work);
 void wlbt_scan_work(struct work_struct *work);
+void wlbt_scan_abort(struct exynos_wlbt *w);
 void wlbt_peer_work(struct work_struct *work);
 void wlbt_eapol_drain(struct exynos_wlbt *w);
 void wlbt_eapol_purge(struct exynos_wlbt *w);
