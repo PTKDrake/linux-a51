@@ -875,6 +875,7 @@ static int vidioc_decoder_cmd(struct file *file, void *priv,
 	struct s5p_mfc_dev *dev = ctx->dev;
 	struct s5p_mfc_buf *buf;
 	unsigned long flags;
+	int ready;
 
 	switch (cmd->cmd) {
 	case V4L2_DEC_CMD_STOP:
@@ -914,11 +915,13 @@ static int vidioc_decoder_cmd(struct file *file, void *priv,
 		}
 		if (ctx->state == MFCINST_FINISHED)
 			ctx->state = MFCINST_RUNNING;
-		if (s5p_mfc_ctx_ready(ctx))
+		ready = s5p_mfc_ctx_ready(ctx);
+		if (ready)
 			set_work_bit(ctx);
 		spin_unlock_irqrestore(&dev->irqlock, flags);
 		vb2_clear_last_buffer_dequeued(&ctx->vq_dst);
-		s5p_mfc_hw_call(dev->mfc_ops, try_run, dev);
+		if (ready)
+			s5p_mfc_hw_call(dev->mfc_ops, try_run, dev);
 		break;
 	default:
 		return -EINVAL;
