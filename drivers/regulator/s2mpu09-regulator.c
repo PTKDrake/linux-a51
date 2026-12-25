@@ -273,6 +273,45 @@ static const struct s2mpu09_rail_info *s2mpu09_rail_match(const char *name)
 	return NULL;
 }
 
+/*
+ * Power-cycle the SD rails once at probe.  A previous kernel (e.g. stock
+ * Android) can leave the card latched in UHS/1.8 V signaling while the rails
+ * stay powered across reboot; the card then answers commands at 3.3 V but its
+ * data outputs are not readable.  Dropping power resets the card to its default
+ * 3.3 V state before the mainline MMC host initializes it.
+ *
+ * Both rails go down together: one wait, and the card is not fed through its
+ * other supply meanwhile.  The probe enables them again.
+ */
+static void s2mpu09_reset_card_rails(struct acpm_handle *acpm,
+				     struct device_node *regulators)
+{
+	bool wait = false;
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(s2mpu09_rails); i++) {
+		const struct s2mpu09_rail_info *info = &s2mpu09_rails[i];
+		struct s2mpu09_regulator rail = {
+			.acpm = acpm,
+			.type = info->pmic_type,
+		};
+		struct device_node *np;
+
+		if (!info->power_cycle)
+			continue;
+
+		np = of_get_child_by_name(regulators, info->node_name);
+		if (np && of_property_read_bool(np, "regulator-always-on") &&
+		    !s2mpu09_update_bits(&rail, info->ctrl_reg,
+					 S2MPU09_LDO_ENABLE_MASK, 0))
+			wait = true;
+		of_node_put(np);
+	}
+
+	if (wait)
+		msleep(1000);
+}
+
 static int s2mpu09_regulator_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -289,6 +328,8 @@ static int s2mpu09_regulator_probe(struct platform_device *pdev)
 	if (!regulators)
 		return dev_err_probe(dev, -ENODEV,
 				     "missing regulators child node\n");
+
+	s2mpu09_reset_card_rails(acpm, regulators);
 
 	for_each_child_of_node(regulators, child) {
 		const struct s2mpu09_rail_info *info;
@@ -351,53 +392,30 @@ static int s2mpu09_regulator_probe(struct platform_device *pdev)
 		/*
 		 * Always-on rails are needed before their consumers probe;
 		 * regulator_init_complete() runs later than device_initcall,
-		 * so enable them here as well.
-		 *
-		 * Power-cycle the SD rails once at probe.  A previous
-		 * kernel (e.g. stock Android) can leave the card latched
-		 * in UHS/1.8 V signaling while the rails stay powered
-		 * across reboot; the card then answers commands at 3.3 V
-		 * but its data outputs are not readable.  Dropping power
-		 * resets the card to its default 3.3 V state before the
-		 * mainline MMC host initializes it.
-		 *
-		 * The USB PHY rails are only enabled at their stock
-		 * voltages; no power cycle is needed there.
+		 * so enable them here as well.  The boot chain left most of
+		 * them as they should be: only a change needs time to settle.
 		 */
 		if (of_property_read_bool(child, "regulator-always-on")) {
 			unsigned int sel = (info->boot_uv - info->min_uv) /
 					   info->step_uv;
-			u8 val = 0, vout = 0;
-			int err;
+			int old;
 
-			err = s2mpu09_read_reg(rail, rail->volt_reg, &vout);
-			dev_info(dev, "%s vout before: %#04x (read=%d)\n",
-				 child->name, vout, err);
-			if (info->power_cycle) {
-				s2mpu09_ldo_disable(rdev);
-				msleep(1000);
-				val = 0;
-				err = s2mpu09_read(rail, &val);
-				dev_info(dev, "%s after disable: %#04x (read=%d)\n",
-					 child->name, val, err);
+			old = rail->desc.ops->get_voltage_sel(rdev);
+			if (old != sel) {
+				ret = rail->desc.ops->set_voltage_sel(rdev, sel);
+				if (ret)
+					dev_warn(dev, "failed to set %s to %d uV: %d\n",
+						 child->name, info->boot_uv, ret);
+				if (!info->power_cycle)
+					msleep(100);
 			}
-			if (info->type == S2MPU09_RAIL_BUCK)
-				err = s2mpu09_buck_set_voltage_sel(rdev, sel);
-			else
-				err = s2mpu09_ldo_set_voltage_sel(rdev, sel);
-			if (err)
-				dev_warn(dev, "failed to set %s to %d uV: %d\n",
-					 child->name, info->boot_uv, err);
-			msleep(100);
+
 			ret = s2mpu09_ldo_enable(rdev);
-			vout = 0;
-			err = s2mpu09_read_reg(rail, rail->volt_reg, &vout);
-			dev_info(dev,
-				 "%s vout after: %#04x (sel=%u %d uV enable=%d read=%d)\n",
-				 child->name, vout, sel, info->boot_uv, ret, err);
 			if (ret)
 				dev_warn(dev, "failed to pre-enable %s: %d\n",
 					 child->name, ret);
+			dev_info(dev, "%s: selector %d -> %u, %d uV\n",
+				 child->name, old, sel, info->boot_uv);
 		}
 
 		dev_info(dev, "registered %s (ctrl %#04x)\n",
