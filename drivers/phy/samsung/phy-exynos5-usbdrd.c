@@ -1718,9 +1718,59 @@ static int exynos850_usbdrd_phy_exit(struct phy *phy)
 	return 0;
 }
 
+/*
+ * A host finds a device by the pull-up the device puts on D+ or D-, which only
+ * shows against pull-downs on the host's side. A gadget wants neither, and its
+ * VBUS state is forced where no VBUS pad is wired to the PHY.
+ */
+static int exynos850_usbdrd_phy_set_mode(struct phy *phy, enum phy_mode mode,
+					 int submode)
+{
+	struct phy_usb_instance *inst = phy_get_drvdata(phy);
+	struct exynos5_usbdrd_phy *phy_drd = to_usbdrd_phy(inst);
+	void __iomem *regs_base = phy_drd->reg_phy;
+	bool host = mode == PHY_MODE_USB_HOST;
+	u32 reg;
+	int ret;
+
+	if (inst->phy_cfg->id != EXYNOS5_DRDPHY_UTMI)
+		return 0;
+	if (!host && mode != PHY_MODE_USB_DEVICE)
+		return 0;
+
+	ret = clk_bulk_prepare_enable(phy_drd->drv_data->n_clks, phy_drd->clks);
+	if (ret)
+		return ret;
+
+	scoped_guard(mutex, &phy_drd->phy_mutex) {
+		reg = readl(regs_base + EXYNOS850_DRD_UTMI);
+		if (host) {
+			reg |= UTMI_DP_PULLDOWN | UTMI_DM_PULLDOWN;
+			reg &= ~(UTMI_FORCE_BVALID | UTMI_FORCE_VBUSVALID);
+		} else {
+			reg &= ~(UTMI_DP_PULLDOWN | UTMI_DM_PULLDOWN);
+			if (!phy_drd->sw)
+				reg |= UTMI_FORCE_BVALID | UTMI_FORCE_VBUSVALID;
+		}
+		writel(reg, regs_base + EXYNOS850_DRD_UTMI);
+
+		reg = readl(regs_base + EXYNOS850_DRD_HSP);
+		if (host)
+			reg &= ~(HSP_VBUSVLDEXT | HSP_VBUSVLDEXTSEL);
+		else if (!phy_drd->sw)
+			reg |= HSP_VBUSVLDEXT | HSP_VBUSVLDEXTSEL;
+		writel(reg, regs_base + EXYNOS850_DRD_HSP);
+	}
+
+	clk_bulk_disable_unprepare(phy_drd->drv_data->n_clks, phy_drd->clks);
+
+	return 0;
+}
+
 static const struct phy_ops exynos850_usbdrd_phy_ops = {
 	.init		= exynos850_usbdrd_phy_init,
 	.exit		= exynos850_usbdrd_phy_exit,
+	.set_mode	= exynos850_usbdrd_phy_set_mode,
 	.power_on	= exynos5_usbdrd_phy_power_on,
 	.power_off	= exynos5_usbdrd_phy_power_off,
 	.owner		= THIS_MODULE,
