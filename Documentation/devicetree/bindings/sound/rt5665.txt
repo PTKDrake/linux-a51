@@ -33,6 +33,12 @@ Optional properties:
   1: using JD1 as JD source
   2: using JD1 and JD2, a plug counts as in when both see it
 
+- realtek,sar-hs-type
+  Reading of the microphone contact above which a plug counts as a headset.
+
+- realtek,sar-pb-vth0, -vth1, -vth2, -vth3
+  Highest reading of headset button 0, 1, 2 and 3.
+
 - realtek,ldo1-en-gpios : The GPIO that controls the CODEC's LDO1_EN pin.
 
 Pins on the device (for linking into audio routes) for RT5659/RT5658:
