@@ -18,6 +18,7 @@
 #include <linux/delay.h>
 #include <linux/firmware.h>
 #include <linux/gpio/consumer.h>
+#include <linux/hex.h>
 #include <linux/iio/iio.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
@@ -67,8 +68,10 @@
 #define SUB_AXIS 26
 #define SUB_MAG_MATRIX 32
 #define SUB_LIGHT_COEF 34
+#define SUB_CAL_DATA 35
 #define SUB_LIGHT_BRIGHTNESS 47
 #define MAG_MATRIX_SIZE 27
+#define MAG_CAL_SIZE 13		/* accuracy, offsets, soft iron: three LE16 each */
 
 /* CMU_APM (cmucal-sfr.c) */
 #define CMU_MUX_DLL_USER 0x0120
@@ -127,6 +130,7 @@ struct chub_sensor {
 	bool enabled, valid;
 	unsigned long sample_jiffies;
 	int sample[3];
+	u8 accuracy;		/* compass only: 0 not calibrated to 3 good */
 };
 
 struct chub {
@@ -143,6 +147,9 @@ struct chub {
 	bool waiting, suspended, started;
 	u64 sensor_mask;
 	int irq;
+	spinlock_t mag_cal_lock; /* Protects the compass calibration. */
+	u8 mag_cal[MAG_CAL_SIZE];
+	bool mag_cal_valid;
 	struct chub_sensor *sensors[SENSOR_COUNT];
 };
 
@@ -263,12 +270,26 @@ static void chub_sample(struct chub *hub, u8 type, const u8 *p)
 		} else {
 			for (n = 0; n < 3; n++)
 				sensor->sample[n] = (s16)get_unaligned_le16(p + n * 2);
+			if (type == MAG)
+				sensor->accuracy = p[6];
 		}
 		sensor->valid = true;
 		sensor->sample_jiffies = jiffies;
 		spin_unlock_irqrestore(&sensor->sample_lock, flags);
 		wake_up(&sensor->wait);
 	}
+}
+
+/* The hub finds the calibration itself while the phone is being turned */
+static void chub_mag_calibrated(struct chub *hub, const u8 *p)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&hub->mag_cal_lock, flags);
+	memcpy(hub->mag_cal, p, MAG_CAL_SIZE);
+	hub->mag_cal_valid = true;
+	spin_unlock_irqrestore(&hub->mag_cal_lock, flags);
+	dev_info(hub->dev, "compass calibrated, accuracy %u\n", p[0]);
 }
 
 static void chub_report(struct chub *hub, const u8 *p, size_t len)
@@ -320,6 +341,8 @@ static void chub_report(struct chub *hub, const u8 *p, size_t len)
 			n = tag == 0x08 ? 6 : 13;
 			if (len < n)
 				return;
+			if (tag == 0x0b)
+				chub_mag_calibrated(hub, p);
 			p += n;
 			len -= n;
 			break;
@@ -534,6 +557,81 @@ static const struct iio_chan_spec light_channels[] = {
 
 static const struct iio_info chub_iio_info = { .read_raw = chub_read_raw };
 
+static ssize_t in_magn_accuracy_show(struct device *dev,
+				     struct device_attribute *attr, char *buf)
+{
+	struct chub_sensor *sensor = iio_priv(dev_to_iio_dev(dev));
+
+	return sysfs_emit(buf, "%u\n", READ_ONCE(sensor->accuracy));
+}
+static DEVICE_ATTR_RO(in_magn_accuracy);
+
+/*
+ * The hub forgets its calibration when it restarts.  User space reads it here
+ * to store it, and writes it back after the next start.
+ */
+static ssize_t in_magn_calibration_show(struct device *dev,
+					struct device_attribute *attr, char *buf)
+{
+	struct chub_sensor *sensor = iio_priv(dev_to_iio_dev(dev));
+	struct chub *hub = sensor->hub;
+	u8 cal[MAG_CAL_SIZE];
+	unsigned long flags;
+	bool valid;
+
+	spin_lock_irqsave(&hub->mag_cal_lock, flags);
+	memcpy(cal, hub->mag_cal, sizeof(cal));
+	valid = hub->mag_cal_valid;
+	spin_unlock_irqrestore(&hub->mag_cal_lock, flags);
+
+	return valid ? sysfs_emit(buf, "%*phN\n", MAG_CAL_SIZE, cal) : -ENODATA;
+}
+
+static ssize_t in_magn_calibration_store(struct device *dev,
+					 struct device_attribute *attr,
+					 const char *buf, size_t count)
+{
+	struct chub_sensor *sensor = iio_priv(dev_to_iio_dev(dev));
+	struct chub *hub = sensor->hub;
+	u8 cal[MAG_CAL_SIZE];
+	unsigned long flags;
+	int ret;
+
+	if (strcspn(buf, "\n") != 2 * MAG_CAL_SIZE || hex2bin(cal, buf, MAG_CAL_SIZE))
+		return -EINVAL;
+
+	mutex_lock(&sensor->lock);
+	if (READ_ONCE(hub->suspended))
+		ret = -EBUSY;
+	else
+		ret = chub_command(hub, CMD_SET, MAG, SUB_CAL_DATA, cal,
+				   sizeof(cal), NULL, 0);
+	mutex_unlock(&sensor->lock);
+	if (ret)
+		return ret;
+
+	spin_lock_irqsave(&hub->mag_cal_lock, flags);
+	memcpy(hub->mag_cal, cal, sizeof(cal));
+	hub->mag_cal_valid = true;
+	spin_unlock_irqrestore(&hub->mag_cal_lock, flags);
+
+	return count;
+}
+static DEVICE_ATTR_RW(in_magn_calibration);
+
+static struct attribute *chub_mag_attrs[] = {
+	&dev_attr_in_magn_accuracy.attr,
+	&dev_attr_in_magn_calibration.attr,
+	NULL
+};
+
+static const struct attribute_group chub_mag_group = { .attrs = chub_mag_attrs };
+
+static const struct iio_info chub_mag_info = {
+	.read_raw = chub_read_raw,
+	.attrs = &chub_mag_group,
+};
+
 static void chub_sensor_cleanup(void *data)
 {
 	struct chub_sensor *sensor = data;
@@ -579,6 +677,7 @@ static int chub_register_sensor(struct chub *hub, unsigned int index)
 		indio_dev->num_channels = ARRAY_SIZE(gyro_channels);
 	} else if (sensor->type == MAG) {
 		indio_dev->name = "chub-magnetometer";
+		indio_dev->info = &chub_mag_info;
 		indio_dev->channels = mag_channels;
 		indio_dev->num_channels = ARRAY_SIZE(mag_channels);
 	} else {
@@ -819,6 +918,7 @@ static int chub_probe(struct platform_device *pdev)
 	platform_set_drvdata(pdev, hub);
 	mutex_init(&hub->command_lock);
 	spin_lock_init(&hub->reply_lock);
+	spin_lock_init(&hub->mag_cal_lock);
 	init_completion(&hub->alive);
 	init_completion(&hub->reply);
 	hub->pmu = syscon_regmap_lookup_by_compatible("samsung,exynos9610-pmu");
