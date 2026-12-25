@@ -630,6 +630,7 @@
 &hsi2c_6 {
 	pinctrl-names = "default";
 	pinctrl-0 = <&hsi2c6_bus>;
+	samsung,usi-i2c-v2;
 	status = "okay";
 
 	nfc@2b {
