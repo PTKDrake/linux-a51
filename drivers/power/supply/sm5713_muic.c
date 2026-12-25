@@ -31,6 +31,7 @@
 #define SM5713_MUIC_DEVICETYPE2		0x08
 #define SM5713_MUIC_MANUAL_SW		0x06
 #define SM5713_MUIC_ADC			0x51
+#define SM5713_MUIC_CFG1		0x68
 
 /* DEVICETYPE1: bit per detected charger/cable type */
 #define SM5713_MUIC_DT1_SDP		BIT(1)
@@ -49,7 +50,7 @@
  * the controller, and whether it acts as device or host is decided by the
  * controller.  MANUAL_SW_USB = D- code 1, D+ code 1.
  */
-#define SM5713_MUIC_CNTL_MANUAL		BIT(2)
+#define SM5713_MUIC_CFG1_MANUAL		BIT(2)
 #define SM5713_MUIC_SW_OPEN		0x0
 #define SM5713_MUIC_SW_USB		0x9
 
@@ -188,9 +189,9 @@ static int sm5713_muic_set_otg(struct sm5713_muic *muic, bool on)
 				 GENMASK(5, 0),
 				 on ? SM5713_MUIC_SW_USB : SM5713_MUIC_SW_OPEN);
 	if (!ret)
-		ret = regmap_update_bits(muic->regmap, SM5713_MUIC_CNTL,
-					 SM5713_MUIC_CNTL_MANUAL,
-					 on ? SM5713_MUIC_CNTL_MANUAL : 0);
+		ret = regmap_update_bits(muic->regmap, SM5713_MUIC_CFG1,
+					 SM5713_MUIC_CFG1_MANUAL,
+					 on ? SM5713_MUIC_CFG1_MANUAL : 0);
 	if (!ret)
 		muic->host = on;
 
@@ -228,15 +229,16 @@ static ssize_t sm5713_muic_otg_write(struct file *file,
 static int sm5713_muic_otg_show(struct seq_file *s, void *unused)
 {
 	struct sm5713_muic *muic = s->private;
-	u32 manual = 0, cntl = 0;
+	u32 manual = 0, cntl = 0, cfg1 = 0;
 
 	mutex_lock(&muic->lock);
 	regmap_read(muic->regmap, SM5713_MUIC_MANUAL_SW, &manual);
 	regmap_read(muic->regmap, SM5713_MUIC_CNTL, &cntl);
+	regmap_read(muic->regmap, SM5713_MUIC_CFG1, &cfg1);
 	mutex_unlock(&muic->lock);
 
 	seq_printf(s, "manual=%d switch=%#04x cntl=%#04x devtype1=%#04x devtype2=%#04x adc=%#04x\n",
-		   !!(cntl & SM5713_MUIC_CNTL_MANUAL), manual, cntl,
+		   !!(cfg1 & SM5713_MUIC_CFG1_MANUAL), manual, cntl,
 		   muic->devtype1, muic->devtype2, muic->adc);
 
 	return 0;
@@ -306,7 +308,7 @@ static const struct power_supply_desc sm5713_muic_desc = {
 static const struct regmap_config sm5713_muic_regmap_config = {
 	.reg_bits	= 8,
 	.val_bits	= 8,
-	.max_register	= SM5713_MUIC_ADC,
+	.max_register	= SM5713_MUIC_CFG1,
 };
 
 /*
