@@ -157,6 +157,22 @@ void dwc3_set_prtcap(struct dwc3 *dwc, u32 mode, bool ignore_susphy)
 	reg |= DWC3_GCTL_PRTCAPDIR(mode);
 	dwc3_writel(dwc, DWC3_GCTL, reg);
 
+	/*
+	 * Running the USB 3.0 side from the USB 2.0 clock is for the device
+	 * role only (see dwc3_core_init()).  With the bit left on, a host that
+	 * is limited to high speed sees no device and never halts.
+	 */
+	if (DWC3_VER_IS_WITHIN(DWC3, 290A, ANY) &&
+	    (dwc->maximum_speed == USB_SPEED_FULL ||
+	     dwc->maximum_speed == USB_SPEED_HIGH)) {
+		reg = dwc3_readl(dwc, DWC3_GUCTL1);
+		if (mode == DWC3_GCTL_PRTCAP_HOST)
+			reg &= ~DWC3_GUCTL1_DEV_FORCE_20_CLK_FOR_30_CLK;
+		else
+			reg |= DWC3_GUCTL1_DEV_FORCE_20_CLK_FOR_30_CLK;
+		dwc3_writel(dwc, DWC3_GUCTL1, reg);
+	}
+
 	dwc->current_dr_role = mode;
 	trace_dwc3_set_prtcap(dwc, mode);
 }
