@@ -1,0 +1,8 @@
+What:		/sys/bus/platform/drivers/panfrost/.../busy_time_ns
+Date:		December 2026
+KernelVersion:	7.3
+Contact:	dri-devel@lists.freedesktop.org
+Description:
+		(RO) Nanoseconds the GPU had at least one job on the hardware
+		since the driver was loaded. The load over an interval is the
+		difference of two readings divided by its length.

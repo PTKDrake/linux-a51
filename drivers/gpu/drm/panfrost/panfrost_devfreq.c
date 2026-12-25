@@ -20,10 +20,12 @@ static void panfrost_devfreq_update_utilization(struct panfrost_devfreq *pfdevfr
 	now = ktime_get();
 	last = pfdevfreq->time_last_update;
 
-	if (pfdevfreq->busy_count > 0)
+	if (pfdevfreq->busy_count > 0) {
 		pfdevfreq->busy_time += ktime_sub(now, last);
-	else
+		pfdevfreq->busy_time_total += ktime_sub(now, last);
+	} else {
 		pfdevfreq->idle_time += ktime_sub(now, last);
+	}
 
 	pfdevfreq->time_last_update = now;
 }
@@ -285,4 +287,27 @@ void panfrost_devfreq_record_idle(struct panfrost_devfreq *pfdevfreq)
 	WARN_ON(--pfdevfreq->busy_count < 0);
 
 	spin_unlock_irqrestore(&pfdevfreq->lock, irqflags);
+}
+
+/**
+ * panfrost_devfreq_busy_time() - time the GPU has been working since probe
+ * @pfdevfreq: the devfreq state
+ *
+ * Unlike the counters devfreq samples this one is never reset, so any number
+ * of readers can each compute the load over their own interval. It does not
+ * touch the hardware and works while the GPU is suspended.
+ *
+ * Return: nanoseconds with at least one job on the hardware
+ */
+u64 panfrost_devfreq_busy_time(struct panfrost_devfreq *pfdevfreq)
+{
+	unsigned long irqflags;
+	u64 busy;
+
+	spin_lock_irqsave(&pfdevfreq->lock, irqflags);
+	panfrost_devfreq_update_utilization(pfdevfreq);
+	busy = ktime_to_ns(pfdevfreq->busy_time_total);
+	spin_unlock_irqrestore(&pfdevfreq->lock, irqflags);
+
+	return busy;
 }

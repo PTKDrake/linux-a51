@@ -24,11 +24,13 @@ struct panfrost_devfreq {
 
 	ktime_t busy_time;
 	ktime_t idle_time;
+	ktime_t busy_time_total;
 	ktime_t time_last_update;
 	int busy_count;
 	/*
-	 * Protect busy_time, idle_time, time_last_update and busy_count
-	 * because these can be updated concurrently between multiple jobs.
+	 * Protect busy_time, idle_time, busy_time_total, time_last_update and
+	 * busy_count because these can be updated concurrently between
+	 * multiple jobs.
 	 */
 	spinlock_t lock;
 };
@@ -41,5 +43,7 @@ void panfrost_devfreq_suspend(struct panfrost_device *pfdev);
 
 void panfrost_devfreq_record_busy(struct panfrost_devfreq *devfreq);
 void panfrost_devfreq_record_idle(struct panfrost_devfreq *devfreq);
+
+u64 panfrost_devfreq_busy_time(struct panfrost_devfreq *pfdevfreq);
 
 #endif /* __PANFROST_DEVFREQ_H__ */

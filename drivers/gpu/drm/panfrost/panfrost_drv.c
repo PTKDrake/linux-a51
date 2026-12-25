@@ -1058,8 +1058,23 @@ static ssize_t profiling_store(struct device *dev,
 
 static DEVICE_ATTR_RW(profiling);
 
+static ssize_t busy_time_ns_show(struct device *dev,
+				 struct device_attribute *attr, char *buf)
+{
+	struct panfrost_device *pfdev = dev_get_drvdata(dev);
+
+	if (!pfdev->pfdevfreq.devfreq)
+		return -EOPNOTSUPP;
+
+	return sysfs_emit(buf, "%llu\n",
+			  panfrost_devfreq_busy_time(&pfdev->pfdevfreq));
+}
+
+static DEVICE_ATTR_RO(busy_time_ns);
+
 static struct attribute *panfrost_attrs[] = {
 	&dev_attr_profiling.attr,
+	&dev_attr_busy_time_ns.attr,
 	NULL,
 };
 
