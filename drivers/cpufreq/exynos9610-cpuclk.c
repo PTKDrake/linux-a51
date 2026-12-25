@@ -803,7 +803,7 @@ static int cpucl_set_rate(struct exynos9610_cpucl *c, unsigned long hz)
 	 */
 	if (uvolt && !raising && uvolt < c->applied_uv) {
 		c->pending_uv = uvolt;
-		mod_delayed_work(system_wq, &c->rail_work,
+		mod_delayed_work(system_percpu_wq, &c->rail_work,
 				 msecs_to_jiffies(rail_hold_ms));
 	}
 
