@@ -16,8 +16,10 @@
  * Changed from the original: the image is loaded here and not by a daemon, on
  * the remoteproc framework, and one driver does the work of four layers.
  *
- * The settings and calibration of the radio (NV) are not loaded: their
- * place in memory is zeroed, and the modem is started only on request, through
+ * The settings and calibration of the radio (NV) belong to the one phone they
+ * were made on. They are read from nv_data.bin next to the image, which user
+ * space points at the phone's own copy. Without them the modem would transmit
+ * uncalibrated, so then it is not started. It starts only on request, through
  * the state file of remoteproc.
  */
 #include <linux/arm-smccc.h>
@@ -459,39 +461,96 @@ static int modem_sanity_check(struct rproc *rproc, const struct firmware *fw)
 	return 0;
 }
 
+/* The radio's data, from the directory of the image; to be freed by the caller */
+static void *modem_get_nv(struct rproc *rproc, const struct toc_entry *e, size_t *len)
+{
+	struct exynos9610_modem *modem = rproc->priv;
+	const char *base = strrchr(rproc->firmware, '/');
+	const struct firmware *fw;
+	u32 mem, size;
+	char *name;
+	void *buf;
+	int ret;
+
+	mem = le32_to_cpu(e->mem_offset);
+	size = le32_to_cpu(e->size);
+	if (!size || mem < MODEM_VIEW || mem - MODEM_VIEW > IPC_OFFSET ||
+	    size > IPC_OFFSET - (mem - MODEM_VIEW))
+		return ERR_PTR(-EINVAL);
+
+	name = kasprintf(GFP_KERNEL, "%.*snv_data.bin",
+			 base ? (int)(base + 1 - rproc->firmware) : 0, rproc->firmware);
+	if (!name)
+		return ERR_PTR(-ENOMEM);
+	buf = kvzalloc(size, GFP_KERNEL);
+	if (!buf) {
+		kfree(name);
+		return ERR_PTR(-ENOMEM);
+	}
+
+	/* into our own buffer: such a request is not cached for suspend */
+	ret = request_firmware_into_buf(&fw, name, modem->dev, buf, size);
+	kfree(name);
+	if (!ret) {
+		*len = fw->size;
+		release_firmware(fw);
+		if (!*len)
+			ret = -ENODATA;
+	}
+	if (ret) {
+		kvfree_sensitive(buf, size);
+		return ERR_PTR(ret);
+	}
+	return buf;
+}
+
 static int modem_load(struct rproc *rproc, const struct firmware *fw)
 {
 	struct exynos9610_modem *modem = rproc->priv;
-	const struct toc_entry *e;
-	void *mem;
+	const struct toc_entry *e, *nv_entry;
+	size_t nv_len;
+	void *mem, *nv;
 	int i, ret;
+
+	nv_entry = modem_find(fw, "NV");
+	if (!nv_entry)
+		return -EINVAL;
+	nv = modem_get_nv(rproc, nv_entry, &nv_len);
+	if (IS_ERR(nv)) {
+		dev_err(modem->dev, "no calibration data, not starting: %pe\n", nv);
+		return PTR_ERR(nv);
+	}
 
 	if (modem->ran) {
 		ret = modem_reset(modem);
 		if (ret)
-			return ret;
+			goto out;
 	}
 	ret = modem_power_on(modem);
 	if (ret)
-		return ret;
+		goto out;
 
 	/* give the memory back to us; there is nothing to give the first time */
 	ret = modem_smc_boot(CP_REINIT, 0, 0);
 	if (ret && ret != CP_NOT_WORKING) {
 		dev_err(modem->dev, "secure world keeps the memory: %d\n", ret);
-		return -EIO;
+		ret = -EIO;
+		goto out;
 	}
 
 	/* mapped only for the copy: once locked, any access to it is an error */
 	mem = memremap(modem->mem, IPC_OFFSET, MEMREMAP_WC);
-	if (!mem)
-		return -ENOMEM;
+	if (!mem) {
+		ret = -ENOMEM;
+		goto out;
+	}
 	memset(mem, 0, IPC_OFFSET);
 	for (i = 0; i < ARRAY_SIZE(modem_parts); i++) {
 		e = modem_find(fw, modem_parts[i]);
 		memcpy(mem + le32_to_cpu(e->mem_offset) - MODEM_VIEW,
 		       fw->data + le32_to_cpu(e->file_offset), le32_to_cpu(e->size));
 	}
+	memcpy(mem + le32_to_cpu(nv_entry->mem_offset) - MODEM_VIEW, nv, nv_len);
 	wmb();		/* all of it in memory before the secure world reads it */
 	memunmap(mem);
 	memset(modem->ipc, 0, IPC_SIZE);
@@ -500,9 +559,11 @@ static int modem_load(struct rproc *rproc, const struct firmware *fw)
 			     le32_to_cpu(modem_find(fw, "MAIN")->size));
 	if (ret) {
 		dev_err(modem->dev, "secure world refused the image: %d\n", ret);
-		return -EIO;
+		ret = -EIO;
 	}
-	return 0;
+out:
+	kvfree_sensitive(nv, le32_to_cpu(nv_entry->size));
+	return ret;
 }
 
 /* Link while booting */
