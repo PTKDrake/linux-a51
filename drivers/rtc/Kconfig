@@ -797,6 +797,17 @@ config RTC_DRV_S5M
 	  This driver can also be built as a module. If so, the module
 	  will be called rtc-s5m.
 
+config RTC_DRV_S2MPU09
+	tristate "Samsung S2MPU09 (ACPM)"
+	depends on EXYNOS_ACPM_PROTOCOL || COMPILE_TEST
+	help
+	  If you say yes here you will get support for the clock and alarm
+	  of the Samsung S2MPU09 PMIC, reached through the ACPM firmware of
+	  Exynos 9610 and 9611.
+
+	  This driver can also be built as a module. If so, the module
+	  will be called rtc-s2mpu09.
+
 config RTC_DRV_SD2405AL
 	tristate "DFRobot SD2405AL"
 	select REGMAP_I2C
