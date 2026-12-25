@@ -44,6 +44,14 @@
 #define MSS100_PANEL_X			1080
 #define MSS100_PANEL_Y			2400
 
+/*
+ * Some panels report a touch that is not there, at one place on the very edge
+ * and several times a second. A contact that starts within EDGE of a side is
+ * kept back until it has moved EDGE_LEAVE away from it, as a swipe does.
+ */
+#define MSS100_EDGE			4
+#define MSS100_EDGE_LEAVE		24
+
 /* packet[0]: bits 7:6 state, bits 5:2 finger id (1-based), bits 1:0 event id */
 #define MSS100_STATE_RELEASE		3
 
@@ -62,6 +70,7 @@ struct mss100 {
 	struct regulator *vdd;
 	struct input_dev *input;
 	bool slots[MSS100_MAX_FINGERS];
+	bool held[MSS100_MAX_FINGERS];
 	struct delayed_work poll;
 	bool suspended;
 };
@@ -143,6 +152,22 @@ static int mss100_write(struct mss100 *ts, u8 page, u8 offset, const u8 *buf,
  */
 static void mss100_poll(struct work_struct *work);
 
+/* True while a contact that started on the edge has not left it. */
+static bool mss100_on_edge(struct mss100 *ts, unsigned int id, unsigned int x)
+{
+	unsigned int side = min(x, MSS100_PANEL_X - 1 - min(x, MSS100_PANEL_X - 1U));
+
+	if (ts->slots[id])
+		return false;
+
+	if (side < MSS100_EDGE)
+		ts->held[id] = true;
+	else if (side >= MSS100_EDGE_LEAVE)
+		ts->held[id] = false;
+
+	return ts->held[id];
+}
+
 static irqreturn_t mss100_irq(int irq, void *dev_id)
 {
 	struct mss100 *ts = dev_id;
@@ -187,6 +212,7 @@ static void mss100_poll(struct work_struct *work)
 		unsigned int state = ev[0] >> 6;
 		unsigned int x = (ev[1] << 4) | ((ev[3] >> 4) & 0x0f);
 		unsigned int y = (ev[2] << 4) | (ev[3] & 0x0f);
+		unsigned int px = x * MSS100_PANEL_X / MSS100_ABS_MAX;
 
 		if (id >= MSS100_MAX_FINGERS)
 			continue;
@@ -197,12 +223,16 @@ static void mss100_poll(struct work_struct *work)
 			input_mt_report_slot_state(ts->input, MT_TOOL_FINGER,
 						   false);
 			ts->slots[id] = false;
+			ts->held[id] = false;
 			continue;
 		}
 
+		if (mss100_on_edge(ts, id, px))
+			continue;
+
 		input_mt_report_slot_state(ts->input, MT_TOOL_FINGER, true);
 		input_report_abs(ts->input, ABS_MT_POSITION_X,
-				 x * MSS100_PANEL_X / MSS100_ABS_MAX);
+				 px);
 		input_report_abs(ts->input, ABS_MT_POSITION_Y,
 				 y * MSS100_PANEL_Y / MSS100_ABS_MAX);
 		input_report_abs(ts->input, ABS_MT_PRESSURE, ev[6] & 0x3f);
@@ -347,7 +377,7 @@ static int mss100_probe(struct i2c_client *client)
 	input_set_abs_params(ts->input, ABS_MT_TOUCH_MAJOR, 0, 0xff, 0, 0);
 	input_set_abs_params(ts->input, ABS_MT_TOUCH_MINOR, 0, 0xff, 0, 0);
 	input_mt_init_slots(ts->input, MSS100_MAX_FINGERS,
-			    INPUT_MT_DIRECT | INPUT_MT_DROP_UNUSED);
+			    INPUT_MT_DIRECT);
 
 	ret = input_register_device(ts->input);
 	if (ret)
