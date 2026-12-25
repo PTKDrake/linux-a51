@@ -715,6 +715,11 @@
 		realtek,in3-differential;
 		realtek,in4-differential;
 		realtek,jd-src = <2>;
+		realtek,sar-hs-type = <700>;
+		realtek,sar-pb-vth0 = <95>;
+		realtek,sar-pb-vth1 = <139>;
+		realtek,sar-pb-vth2 = <246>;
+		realtek,sar-pb-vth3 = <580>;
 		realtek,dmic2-data-pin = <2>;
 		realtek,sysclk = <26000000>;
 	};
@@ -1217,17 +1222,21 @@
 		simple-audio-card,name = "Galaxy A51";
 		simple-audio-card,widgets = "Headphone", "Headphones",
 					    "Microphone", "Main Mic",
-					    "Microphone", "Sub Mic";
+					    "Microphone", "Sub Mic",
+					    "Microphone", "Headset Mic";
 		simple-audio-card,routing = "Headphones", "HPOL",
 					    "Headphones", "HPOR",
+					    "Headset Mic", "MICBIAS1",
+					    "IN1P", "Headset Mic",
+					    "IN1N", "Headset Mic",
 					    "Main Mic", "MICBIAS2",
 					    "IN3P", "Main Mic",
 					    "IN3N", "Main Mic",
 					    "Sub Mic", "MICBIAS3",
 					    "IN4P", "Sub Mic",
 					    "IN4N", "Sub Mic";
-		simple-audio-card,pin-switches = "Main Mic", "Sub Mic";
-		/* reports the headphone socket */
+		simple-audio-card,pin-switches = "Main Mic", "Sub Mic", "Headset Mic";
+		/* reports the headphone socket and the headset buttons */
 		simple-audio-card,aux-devs = <&rt5665>;
 		#address-cells = <1>;
 		#size-cells = <0>;
