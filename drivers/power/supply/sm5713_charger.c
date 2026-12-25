@@ -34,6 +34,7 @@
 #include <linux/power_supply.h>
 #include <linux/property.h>
 #include <linux/regmap.h>
+#include <linux/regulator/driver.h>
 #include <linux/workqueue.h>
 
 /* Charger registers (SM5713_CHG_REG_* in the vendor header) */
@@ -276,7 +277,8 @@ static int sm5713_chg_refresh(struct sm5713_charger *chg)
 	if (sm5713_chg_read(chg, SM5713_CHG_STATUS2, &st2))
 		return -EIO;
 
-	chg->vbus = st1 & SM5713_CHG_STATUS1_VBUS_POK;
+	/* While boosting, the voltage on VBUS is our own: nothing to charge from */
+	chg->vbus = !chg->otg && (st1 & SM5713_CHG_STATUS1_VBUS_POK);
 	chg->charging = st2 & SM5713_CHG_STATUS2_CHARGING;
 	chg->wdt_expired = st2 & SM5713_CHG_STATUS2_WDT_EXPIRED;
 	if (!chg->wdt_expired)
@@ -755,16 +757,6 @@ static unsigned int sm5713_chg_typec_limit(struct sm5713_charger *chg)
 	return min(val.intval / 1000U, SM5713_CHG_LIMIT_TYPEC);
 }
 
-/**
- * sm5713_chg_cable_work() - follow the cable type detected by the MUIC
- * @work: work item
- *
- * A standard downstream port (a PC) may only supply 500 mA, a charging
- * downstream port 1.5 A and a dedicated charger 1.8 A.  Programming one
- * conservative limit for every source either draws too much from a PC or
- * leaves a real charger unused.  A Type-C source may offer more than its data
- * lines tell, a PC port included.
- */
 /*
  * Tell user space about the cable and the charging.  Nothing interrupts us
  * here, and nobody asks again without being told: UPower would believe in mains
@@ -795,6 +787,16 @@ static void sm5713_chg_notify(struct sm5713_charger *chg)
 		power_supply_changed(chg->typec);
 }
 
+/**
+ * sm5713_chg_cable_work() - follow the cable type detected by the MUIC
+ * @work: work item
+ *
+ * A standard downstream port (a PC) may only supply 500 mA, a charging
+ * downstream port 1.5 A and a dedicated charger 1.8 A.  Programming one
+ * conservative limit for every source either draws too much from a PC or
+ * leaves a real charger unused.  A Type-C source may offer more than its data
+ * lines tell, a PC port included.
+ */
 static void sm5713_chg_cable_work(struct work_struct *work)
 {
 	struct sm5713_charger *chg =
@@ -924,6 +926,39 @@ static ssize_t sm5713_chg_otg_write(struct file *file,
 
 	return count;
 }
+
+static int sm5713_chg_vbus_enable(struct regulator_dev *rdev)
+{
+	return sm5713_chg_set_otg_boost(rdev_get_drvdata(rdev), true);
+}
+
+static int sm5713_chg_vbus_disable(struct regulator_dev *rdev)
+{
+	return sm5713_chg_set_otg_boost(rdev_get_drvdata(rdev), false);
+}
+
+static int sm5713_chg_vbus_is_enabled(struct regulator_dev *rdev)
+{
+	struct sm5713_charger *chg = rdev_get_drvdata(rdev);
+
+	return chg->otg;
+}
+
+static const struct regulator_ops sm5713_chg_vbus_ops = {
+	.enable		= sm5713_chg_vbus_enable,
+	.disable	= sm5713_chg_vbus_disable,
+	.is_enabled	= sm5713_chg_vbus_is_enabled,
+};
+
+static const struct regulator_desc sm5713_chg_vbus_desc = {
+	.name		= "sm5713-otg-vbus",
+	.of_match	= "usb-otg-vbus",
+	.ops		= &sm5713_chg_vbus_ops,
+	.type		= REGULATOR_VOLTAGE,
+	.owner		= THIS_MODULE,
+	.fixed_uV	= 5100000,
+	.n_voltages	= 1,
+};
 
 static int sm5713_chg_otg_show(struct seq_file *s, void *unused)
 {
@@ -1168,6 +1203,8 @@ static int sm5713_chg_read_ceilings(struct sm5713_charger *chg)
 static int sm5713_chg_probe(struct i2c_client *client)
 {
 	struct power_supply_config psy_cfg = {};
+	struct regulator_config reg_cfg = {};
+	struct regulator_dev *rdev;
 	struct sm5713_charger *chg;
 	u32 id;
 	int ret;
@@ -1223,6 +1260,14 @@ static int sm5713_chg_probe(struct i2c_client *client)
 			return dev_err_probe(&client->dev, ret,
 					     "Failed to register the torch\n");
 	}
+
+	reg_cfg.dev = &client->dev;
+	reg_cfg.driver_data = chg;
+	rdev = devm_regulator_register(&client->dev, &sm5713_chg_vbus_desc,
+				       &reg_cfg);
+	if (IS_ERR(rdev))
+		return dev_err_probe(&client->dev, PTR_ERR(rdev),
+				     "Failed to register the OTG supply\n");
 
 	debugfs_create_file("otg_boost", 0644, NULL, chg,
 			    &sm5713_chg_otg_fops);

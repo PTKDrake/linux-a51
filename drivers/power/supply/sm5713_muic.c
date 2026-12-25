@@ -18,6 +18,7 @@
 #include <linux/debugfs.h>
 #include <linux/i2c.h>
 #include <linux/module.h>
+#include <linux/mux/driver.h>
 #include <linux/mutex.h>
 #include <linux/power_supply.h>
 #include <linux/regmap.h>
@@ -67,6 +68,8 @@
  * @work:	periodic device type poll
  * @online:	cached VBUS/charger detection
  * @otg:	cached OTG accessory detection
+ * @host:	the data pair is held on the USB controller for an accessory
+ * @suspended:	system sleep: the I2C bus is gone, no work may run
  * @usb_type:	cached power supply USB type
  * @devtype1:	last DEVICETYPE1 value, for diagnostics
  * @devtype2:	last DEVICETYPE2 value, for diagnostics
@@ -82,6 +85,7 @@ struct sm5713_muic {
 	bool suspended;
 	bool online;
 	bool otg;
+	bool host;
 	int usb_type;
 	u32 devtype1;
 	u32 devtype2;
@@ -145,7 +149,9 @@ static void sm5713_muic_poll(struct work_struct *work)
 		muic->devtype2 = dt2;
 		muic->otg = otg;
 		muic->usb_type = usb_type;
-		muic->online = usb_type != POWER_SUPPLY_USB_TYPE_UNKNOWN;
+		/* VBUS is our own while an accessory is on the port */
+		muic->online = !muic->host &&
+			       usb_type != POWER_SUPPLY_USB_TYPE_UNKNOWN;
 		muic->adc = adc;
 		muic->cntl = cntl;
 	}
@@ -185,6 +191,8 @@ static int sm5713_muic_set_otg(struct sm5713_muic *muic, bool on)
 		ret = regmap_update_bits(muic->regmap, SM5713_MUIC_CNTL,
 					 SM5713_MUIC_CNTL_MANUAL,
 					 on ? SM5713_MUIC_CNTL_MANUAL : 0);
+	if (!ret)
+		muic->host = on;
 
 	mutex_unlock(&muic->lock);
 
@@ -301,9 +309,26 @@ static const struct regmap_config sm5713_muic_regmap_config = {
 	.max_register	= SM5713_MUIC_ADC,
 };
 
+/*
+ * The data switch as a multiplexer: state 0 leaves it to the detection, state 1
+ * holds D+ and D- on the USB controller.  The detection connects them only when
+ * it finds a charger or a PC, which an accessory is not.
+ */
+static int sm5713_muic_mux_set(struct mux_control *mux, int state)
+{
+	struct sm5713_muic **muic = mux_chip_priv(mux->chip);
+
+	return sm5713_muic_set_otg(*muic, state);
+}
+
+static const struct mux_control_ops sm5713_muic_mux_ops = {
+	.set = sm5713_muic_mux_set,
+};
+
 static int sm5713_muic_probe(struct i2c_client *client)
 {
 	struct power_supply_config psy_cfg = {};
+	struct mux_chip *mux_chip;
 	struct sm5713_muic *muic;
 	u32 id;
 	int ret;
@@ -338,6 +363,19 @@ static int sm5713_muic_probe(struct i2c_client *client)
 				     "Failed to register power supply\n");
 
 	i2c_set_clientdata(client, muic);
+
+	mux_chip = devm_mux_chip_alloc(&client->dev, 1, sizeof(muic));
+	if (IS_ERR(mux_chip))
+		return PTR_ERR(mux_chip);
+
+	*(struct sm5713_muic **)mux_chip_priv(mux_chip) = muic;
+	mux_chip->ops = &sm5713_muic_mux_ops;
+	mux_chip->mux->states = 2;
+	mux_chip->mux->idle_state = 0;
+	ret = devm_mux_chip_register(&client->dev, mux_chip);
+	if (ret)
+		return dev_err_probe(&client->dev, ret,
+				     "Failed to register the data switch\n");
 
 	debugfs_create_file("otg", 0644, NULL, muic, &sm5713_muic_otg_fops);
 

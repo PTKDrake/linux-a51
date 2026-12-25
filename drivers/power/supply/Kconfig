@@ -286,6 +286,7 @@ config BATTERY_WM97XX
 config MUIC_SM5713
 	tristate "Silicon Mitus SM5713 MUIC"
 	depends on I2C
+	select MUX_CORE
 	select REGMAP_I2C
 	help
 	  Say Y to enable the MUIC found in the Silicon Mitus SM5713.  It
@@ -293,19 +294,24 @@ config MUIC_SM5713
 	  so that charging current can follow the attached source.
 
 config TYPEC_CURRENT_SM5713
-	tristate "Silicon Mitus SM5713 Type-C current detection"
+	tristate "Silicon Mitus SM5713 Type-C port"
 	depends on I2C
+	depends on REGULATOR
+	depends on USB_ROLE_SWITCH
+	select MUX_CORE
 	help
 	  Say Y to read what current the source on the USB Type-C port offers
 	  from the Silicon Mitus SM5713, so that the charger can draw more
-	  than the USB default from a 1.5 A or 3 A port.  Power delivery is
-	  not handled.
+	  than the USB default from a 1.5 A or 3 A port, and to supply an
+	  accessory on it and make the USB controller its host.  Power
+	  delivery is not handled.
 
 config CHARGER_SM5713
 	tristate "Silicon Mitus SM5713 charger"
 	depends on I2C
 	depends on IIO
 	depends on LEDS_CLASS || LEDS_CLASS=n
+	depends on REGULATOR
 	select REGMAP_I2C
 	help
 	  Say Y to enable the switch-mode charger found in the Silicon Mitus
