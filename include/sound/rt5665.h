@@ -37,6 +37,8 @@ struct rt5665_platform_data {
 	enum rt5665_jd_src jd_src;
 
 	unsigned int sar_hs_type;
+	/* where the readings of the four headset buttons end */
+	unsigned int sar_pb_vth[4];
 };
 
 #endif

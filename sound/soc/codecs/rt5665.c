@@ -10,6 +10,7 @@
 #include <linux/module.h>
 #include <linux/moduleparam.h>
 #include <linux/init.h>
+#include <linux/input.h>
 #include <linux/delay.h>
 #include <linux/pm.h>
 #include <linux/i2c.h>
@@ -1046,6 +1047,9 @@ static void rt5665_enable_push_button_irq(struct snd_soc_component *component,
 				RT5665_4BTN_IL_EN | RT5665_4BTN_IL_NOR);
 		snd_soc_component_update_bits(component, RT5665_IRQ_CTRL_3,
 				RT5665_IL_IRQ_MASK, RT5665_IL_IRQ_EN);
+		/* as the vendor driver does, for the button interrupt */
+		snd_soc_component_update_bits(component, RT5665_IRQ_CTRL_6,
+				0x100, 0x100);
 	} else {
 		snd_soc_component_update_bits(component, RT5665_IRQ_CTRL_3,
 				RT5665_IL_IRQ_MASK, RT5665_IL_IRQ_DIS);
@@ -1097,7 +1101,7 @@ static int rt5665_headset_detect(struct snd_soc_component *component, int jack_i
 			0x1a0, 0x120);
 		regmap_write(rt5665->regmap, RT5665_EJD_CTRL_3, 0x3424);
 		regmap_write(rt5665->regmap, RT5665_IL_CMD_1, 0x0048);
-		regmap_write(rt5665->regmap, RT5665_SAR_IL_CMD_1, 0xa291);
+		regmap_write(rt5665->regmap, RT5665_SAR_IL_CMD_1, 0xa297);
 
 		usleep_range(10000, 15000);
 
@@ -1212,6 +1216,17 @@ static int rt5665_set_jack_detect(struct snd_soc_component *component,
 		break;
 	}
 
+	if (hs_jack) {
+		/* the order of the Android headset: lowest resistance first */
+		snd_jack_set_key(hs_jack->jack, SND_JACK_BTN_0, KEY_PLAYPAUSE);
+		snd_jack_set_key(hs_jack->jack, SND_JACK_BTN_1, KEY_VOICECOMMAND);
+		snd_jack_set_key(hs_jack->jack, SND_JACK_BTN_2, KEY_VOLUMEUP);
+		snd_jack_set_key(hs_jack->jack, SND_JACK_BTN_3, KEY_VOLUMEDOWN);
+		/* tells a headset from headphones */
+		snd_jack_add_new_kctl(hs_jack->jack, "Headset Mic",
+				      SND_JACK_MICROPHONE);
+	}
+
 	rt5665->hs_jack = hs_jack;
 
 	/* a plug that is in already makes no interrupt */
@@ -1231,7 +1246,8 @@ static int rt5665_get_jack_type(struct snd_soc_component *component)
 	    !to_i2c_client(component->dev)->irq)
 		return 0;
 
-	return SND_JACK_HEADSET;
+	return SND_JACK_HEADSET | SND_JACK_BTN_0 | SND_JACK_BTN_1 |
+	       SND_JACK_BTN_2 | SND_JACK_BTN_3;
 }
 
 static void rt5665_jack_detect_handler(struct work_struct *work)
@@ -4617,6 +4633,16 @@ static int rt5665_parse_dt(struct rt5665_priv *rt5665, struct device *dev)
 		&rt5665->pdata.dmic2_data_pin);
 	of_property_read_u32(dev->of_node, "realtek,jd-src",
 		&rt5665->pdata.jd_src);
+	of_property_read_u32(dev->of_node, "realtek,sar-hs-type",
+		&rt5665->pdata.sar_hs_type);
+	of_property_read_u32(dev->of_node, "realtek,sar-pb-vth0",
+		&rt5665->pdata.sar_pb_vth[0]);
+	of_property_read_u32(dev->of_node, "realtek,sar-pb-vth1",
+		&rt5665->pdata.sar_pb_vth[1]);
+	of_property_read_u32(dev->of_node, "realtek,sar-pb-vth2",
+		&rt5665->pdata.sar_pb_vth[2]);
+	of_property_read_u32(dev->of_node, "realtek,sar-pb-vth3",
+		&rt5665->pdata.sar_pb_vth[3]);
 
 	return 0;
 }
@@ -4718,7 +4744,7 @@ static int rt5665_i2c_probe(struct i2c_client *i2c)
 {
 	struct rt5665_platform_data *pdata = dev_get_platdata(&i2c->dev);
 	struct rt5665_priv *rt5665;
-	int ret;
+	int i, ret;
 	unsigned int val;
 
 	rt5665 = devm_kzalloc(&i2c->dev, sizeof(struct rt5665_priv),
@@ -4858,6 +4884,12 @@ static int rt5665_i2c_probe(struct i2c_client *i2c)
 		regmap_update_bits(rt5665->regmap, RT5665_GPIO_CTRL_3,
 			RT5665_GP8_PF_MASK, RT5665_GP8_PF_IN);
 	}
+
+	/* the threshold registers run down from button 0 to 3 */
+	for (i = 0; i < ARRAY_SIZE(rt5665->pdata.sar_pb_vth); i++)
+		if (rt5665->pdata.sar_pb_vth[i])
+			regmap_write(rt5665->regmap, RT5665_SAR_IL_CMD_8 - i,
+				     rt5665->pdata.sar_pb_vth[i]);
 
 	/* Enhance performance*/
 	regmap_update_bits(rt5665->regmap, RT5665_PWR_ANLG_1,
