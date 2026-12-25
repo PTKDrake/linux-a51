@@ -26,6 +26,7 @@
 	 * DOWNSTREAM_READONLY/arch/arm64/boot/dts/exynos/exynos9610.dts:42-48.
 	 */
 	aliases {
+		rtc0 = &pmic_rtc;
 		pinctrl0 = &pinctrl_alive;
 		pinctrl1 = &pinctrl_cmgp;
 		pinctrl2 = &pinctrl_dispaud;
@@ -138,6 +139,18 @@
 				acpm-ipc-channel = <5>;
 			};
 
+
+			/*
+			 * The PMIC's clock: it keeps the time while the phone
+			 * is off, and its alarm wakes the SoC.
+			 */
+			pmic_rtc: rtc {
+				compatible = "samsung,s2mpu09-rtc";
+				interrupt-parent = <&gpa2>;
+				interrupts = <0 IRQ_TYPE_LEVEL_LOW>;
+				pinctrl-names = "default";
+				pinctrl-0 = <&pmic_irq>;
+			};
 
 			/*
 			 * Minimal S2MPU09 regulator provider for the A51 microSD slot
@@ -472,6 +485,12 @@
 			     <GIC_SPI 30 IRQ_TYPE_LEVEL_HIGH>;
 		clocks = <&cmu_apm CLK_APM_GOUT_RTC_PCLK>;
 		clock-names = "rtc";
+		/*
+		 * The vendor leaves this one to the sensor hub
+		 * ("use-chub-only"): it starts in 2015 and its alarm never
+		 * interrupts the CPUs.
+		 */
+		status = "disabled";
 	};
 
 	/*
@@ -910,6 +929,10 @@
 		gpa2: gpa2-gpio-bank {
 			gpio-controller;
 			#gpio-cells = <2>;
+
+			interrupt-controller;
+			#interrupt-cells = <2>;
+			interrupt-parent = <&gic>;
 			interrupts = <GIC_SPI 16 IRQ_TYPE_LEVEL_HIGH>,
 				     <GIC_SPI 17 IRQ_TYPE_LEVEL_HIGH>,
 				     <GIC_SPI 18 IRQ_TYPE_LEVEL_HIGH>,
@@ -935,6 +958,13 @@
 
 		wakeup-interrupt-controller {
 			compatible = "samsung,exynos9610-wakeup-eint";
+		};
+
+		pmic_irq: pmic-irq-pins {
+			samsung,pins = "gpa2-0";
+			samsung,pin-function = <0xf>;
+			samsung,pin-pud = <3>;
+			samsung,pin-drv = <3>;
 		};
 
 		/*
