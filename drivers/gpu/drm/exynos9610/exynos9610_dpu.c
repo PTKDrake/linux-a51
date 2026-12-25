@@ -47,6 +47,7 @@
 #include <drm/drm_gem_dma_helper.h>
 #include <drm/drm_gem_framebuffer_helper.h>
 #include <drm/drm_modeset_helper_vtables.h>
+#include <drm/drm_prime.h>
 #include <drm/drm_vblank.h>
 #include <drm/drm_vblank_helper.h>
 #include <drm/drm_modes.h>
@@ -858,11 +859,27 @@ static const struct drm_mode_config_funcs exynos9610_dpu_mode_config_funcs = {
 
 DEFINE_DRM_GEM_DMA_FOPS(exynos9610_dpu_fops);
 
+/*
+ * The IDMA channel needs one contiguous buffer below 4 GiB. A buffer of the
+ * GPU is made of scattered pages, so it can never be shown directly, but
+ * finding that out by mapping it copies megabytes through the swiotlb and
+ * holds the compositor for up to 10 ms. Only take back our own buffers.
+ */
+static struct drm_gem_object *
+exynos9610_dpu_gem_prime_import(struct drm_device *drm, struct dma_buf *dma_buf)
+{
+	if (!drm_gem_is_prime_exported_dma_buf(drm, dma_buf))
+		return ERR_PTR(-EINVAL);
+
+	return drm_gem_prime_import(drm, dma_buf);
+}
+
 static const struct drm_driver exynos9610_dpu_driver = {
 	.driver_features = DRIVER_GEM | DRIVER_MODESET | DRIVER_ATOMIC,
 	.fops = &exynos9610_dpu_fops,
 	DRM_GEM_DMA_DRIVER_OPS,
 	DRM_FBDEV_DMA_DRIVER_OPS,
+	.gem_prime_import = exynos9610_dpu_gem_prime_import,
 	.name = "exynos9610-dpu",
 	.desc = "Samsung Exynos 9610/9611 DPU 2.0",
 	.major = 1,
