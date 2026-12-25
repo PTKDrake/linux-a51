@@ -45,12 +45,14 @@
 #define MSS100_PANEL_Y			2400
 
 /*
- * Some panels report a touch that is not there, at one place on the very edge
- * and several times a second. A contact that starts within EDGE of a side is
- * kept back until it has moved EDGE_LEAVE away from it, as a swipe does.
+ * Some panels report a touch that is not there on the edge, pressing several
+ * times a second or resting for minutes, and so does the hand that holds the
+ * phone. To the desktop this is one finger more, and no swipe works. A contact
+ * that starts within EDGE of a side is kept back until it has moved EDGE_LEAVE
+ * inwards, as a swipe does, and then starts where it did start.
  */
-#define MSS100_EDGE			4
-#define MSS100_EDGE_LEAVE		24
+#define MSS100_EDGE			20
+#define MSS100_EDGE_LEAVE		12
 
 /* packet[0]: bits 7:6 state, bits 5:2 finger id (1-based), bits 1:0 event id */
 #define MSS100_STATE_RELEASE		3
@@ -71,6 +73,8 @@ struct mss100 {
 	struct input_dev *input;
 	bool slots[MSS100_MAX_FINGERS];
 	bool held[MSS100_MAX_FINGERS];
+	u16 start_x[MSS100_MAX_FINGERS];
+	u16 start_y[MSS100_MAX_FINGERS];
 	struct delayed_work poll;
 	bool suspended;
 };
@@ -152,20 +156,39 @@ static int mss100_write(struct mss100 *ts, u8 page, u8 offset, const u8 *buf,
  */
 static void mss100_poll(struct work_struct *work);
 
-/* True while a contact that started on the edge has not left it. */
-static bool mss100_on_edge(struct mss100 *ts, unsigned int id, unsigned int x)
+static unsigned int mss100_from_side(unsigned int x)
 {
-	unsigned int side = min(x, MSS100_PANEL_X - 1 - min(x, MSS100_PANEL_X - 1U));
+	x = min(x, MSS100_PANEL_X - 1U);
+	return min(x, MSS100_PANEL_X - 1U - x);
+}
 
+/*
+ * True while a contact that started on the edge has not left it. The first
+ * report after that is moved back to where the contact started.
+ */
+static bool mss100_on_edge(struct mss100 *ts, unsigned int id,
+			   unsigned int *x, unsigned int *y)
+{
 	if (ts->slots[id])
 		return false;
 
-	if (side < MSS100_EDGE)
+	if (!ts->held[id]) {
+		if (mss100_from_side(*x) >= MSS100_EDGE)
+			return false;
 		ts->held[id] = true;
-	else if (side >= MSS100_EDGE_LEAVE)
-		ts->held[id] = false;
+		ts->start_x[id] = *x;
+		ts->start_y[id] = *y;
+		return true;
+	}
 
-	return ts->held[id];
+	if (mss100_from_side(*x) <
+	    mss100_from_side(ts->start_x[id]) + MSS100_EDGE_LEAVE)
+		return true;
+
+	ts->held[id] = false;
+	*x = ts->start_x[id];
+	*y = ts->start_y[id];
+	return false;
 }
 
 static irqreturn_t mss100_irq(int irq, void *dev_id)
@@ -213,6 +236,7 @@ static void mss100_poll(struct work_struct *work)
 		unsigned int x = (ev[1] << 4) | ((ev[3] >> 4) & 0x0f);
 		unsigned int y = (ev[2] << 4) | (ev[3] & 0x0f);
 		unsigned int px = x * MSS100_PANEL_X / MSS100_ABS_MAX;
+		unsigned int py = y * MSS100_PANEL_Y / MSS100_ABS_MAX;
 
 		if (id >= MSS100_MAX_FINGERS)
 			continue;
@@ -227,14 +251,14 @@ static void mss100_poll(struct work_struct *work)
 			continue;
 		}
 
-		if (mss100_on_edge(ts, id, px))
+		if (mss100_on_edge(ts, id, &px, &py))
 			continue;
 
 		input_mt_report_slot_state(ts->input, MT_TOOL_FINGER, true);
 		input_report_abs(ts->input, ABS_MT_POSITION_X,
 				 px);
 		input_report_abs(ts->input, ABS_MT_POSITION_Y,
-				 y * MSS100_PANEL_Y / MSS100_ABS_MAX);
+				 py);
 		input_report_abs(ts->input, ABS_MT_PRESSURE, ev[6] & 0x3f);
 		input_report_abs(ts->input, ABS_MT_TOUCH_MAJOR, ev[4]);
 		input_report_abs(ts->input, ABS_MT_TOUCH_MINOR, ev[5]);
