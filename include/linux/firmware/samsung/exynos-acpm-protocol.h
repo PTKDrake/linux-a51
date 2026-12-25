@@ -123,4 +123,16 @@ int acpm_do_xfer(struct acpm_handle *handle,
 int acpm_do_cmd(struct acpm_handle *handle, unsigned int acpm_chan_id,
 		u32 *cmd, unsigned int words);
 
+/**
+ * acpm_attach_plugins() - give the firmware the code that is still missing
+ * @handle: ACPM handle
+ *
+ * Some parts of the firmware are not loaded by the boot chain.  The modem uses
+ * them: without, the ACPM stops for good once the modem's radio is on.  Needs
+ * the files, so call it once the root file system is there.  May be repeated.
+ *
+ * Return: 0 when nothing is missing any more, -errno otherwise.
+ */
+int acpm_attach_plugins(struct acpm_handle *handle);
+
 #endif /* __EXYNOS_ACPM_PROTOCOL_H */

@@ -36,6 +36,7 @@ config EXYNOS9610_MODEM
 	tristate "Exynos 9610 cellular modem"
 	depends on ARCH_EXYNOS || COMPILE_TEST
 	depends on ARM64 && NET && OF
+	depends on EXYNOS_ACPM_PROTOCOL
 	select MFD_SYSCON
 	help
 	  Load and start the cellular modem inside the Exynos 9610 and 9611

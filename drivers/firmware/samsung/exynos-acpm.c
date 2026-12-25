@@ -14,6 +14,7 @@
 #include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/find.h>
+#include <linux/firmware.h>
 #include <linux/firmware/samsung/exynos-acpm-protocol.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
@@ -1048,6 +1049,112 @@ static int acpm_channels_init(struct acpm_info *acpm)
 
 	return 0;
 }
+
+/*
+ * Plugins the firmware wants attached, but which the boot chain left out.
+ *
+ * Based on drivers/soc/samsung/acpm/acpm.c from
+ * github.com/map220v/kernel_samsung_a51-linux at 9941c7a0f25c.
+ * Copyright (C) 2015 Samsung Electronics.
+ */
+#define ACPM_PLUGIN_CHAN	4
+#define ACPM_PLUGIN_ID		GENMASK(28, 26)
+#define ACPM_PLUGIN_ATTACH	BIT(25)
+#define ACPM_PLUGIN_NAME_WORDS	8
+
+struct acpm_plugin_entry {
+	u32 id;
+	u32 base;		/* bit 0: it is Thumb code */
+	u32 reserved[6];
+	u32 attached;
+	u32 size;
+	u32 wanted;
+	u32 name;
+};
+
+static int acpm_attach_plugin(struct acpm_info *acpm, void __iomem *entry)
+{
+	u32 name[ACPM_PLUGIN_NAME_WORDS + 1] = {}, cmd[4] = {}, base;
+	const struct firmware *fw;
+	struct acpm_plugin_entry p;
+	void *check;
+	int ret;
+
+	__ioread32_copy(&p, entry, sizeof(p) / sizeof(u32));
+	if ((p.attached & 0xff) || !(p.wanted & 0xff))
+		return 0;
+
+	base = p.base & ~1;
+	if (!base || !p.size || !IS_ALIGNED(base | p.size | p.name, 4) || !p.name ||
+	    p.id > FIELD_MAX(ACPM_PLUGIN_ID) || p.size > acpm->sram_size ||
+	    base > acpm->sram_size - p.size ||
+	    p.name > acpm->sram_size - ACPM_PLUGIN_NAME_WORDS * sizeof(u32)) {
+		dev_err(acpm->dev, "plugin %u: bad entry\n", p.id);
+		return -EINVAL;
+	}
+	__ioread32_copy(name, acpm->sram_base + p.name, ACPM_PLUGIN_NAME_WORDS);
+
+	ret = request_firmware(&fw, (const char *)name, acpm->dev);
+	if (ret)
+		return ret;
+	if (fw->size != p.size) {
+		dev_err(acpm->dev, "%s: %zu bytes, not %u\n", (const char *)name,
+			fw->size, p.size);
+		ret = -EINVAL;
+		goto release;
+	}
+
+	check = kmalloc(p.size, GFP_KERNEL);
+	if (!check) {
+		ret = -ENOMEM;
+		goto release;
+	}
+	__iowrite32_copy(acpm->sram_base + base, fw->data, p.size / sizeof(u32));
+	mb();	/* all of the code is there before it runs */
+	__ioread32_copy(check, acpm->sram_base + base, p.size / sizeof(u32));
+	ret = memcmp(check, fw->data, p.size) ? -EIO : 0;
+	kfree(check);
+	if (ret)
+		goto release;
+
+	cmd[0] = ACPM_PLUGIN_ATTACH | FIELD_PREP(ACPM_PLUGIN_ID, p.id);
+	ret = acpm_do_cmd(&acpm->handle, ACPM_PLUGIN_CHAN, cmd, ARRAY_SIZE(cmd));
+	if (!ret && !(readl(entry + offsetof(struct acpm_plugin_entry, attached)) & 0xff))
+		ret = -EIO;
+	if (!ret)
+		dev_info(acpm->dev, "%s attached\n", (const char *)name);
+release:
+	release_firmware(fw);
+	return ret;
+}
+
+int acpm_attach_plugins(struct acpm_handle *handle)
+{
+	struct acpm_info *acpm = handle_to_acpm_info(handle);
+	void __iomem *initdata = acpm->sram_base + acpm->initdata_base;
+	static DEFINE_MUTEX(lock);
+	u32 table, count, i;
+	int ret;
+
+	guard(mutex)(&lock);
+
+	table = readl(initdata);
+	count = readl(initdata + 4);
+	if (!table || !IS_ALIGNED(table, 4) || count > 16 || table > acpm->sram_size ||
+	    count * sizeof(struct acpm_plugin_entry) > acpm->sram_size - table)
+		return -EINVAL;
+
+	for (i = 0; i < count; i++) {
+		ret = acpm_attach_plugin(acpm, acpm->sram_base + table +
+					 i * sizeof(struct acpm_plugin_entry));
+		if (ret) {
+			dev_err(acpm->dev, "plugin %u not attached: %d\n", i, ret);
+			return ret;
+		}
+	}
+	return 0;
+}
+EXPORT_SYMBOL_GPL(acpm_attach_plugins);
 
 static void acpm_clk_pdev_unregister(void *data)
 {

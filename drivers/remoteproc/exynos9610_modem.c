@@ -28,6 +28,7 @@
 #include <linux/debugfs.h>
 #include <linux/delay.h>
 #include <linux/firmware.h>
+#include <linux/firmware/samsung/exynos-acpm-protocol.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
@@ -237,6 +238,7 @@ struct exynos9610_modem {
 	struct device *dev;
 	struct rproc *rproc;
 	struct regmap *pmu;
+	struct acpm_handle *acpm;
 	void __iomem *mbox, *start_reg, *otp;
 	phys_addr_t mem;
 	void *ipc;
@@ -511,6 +513,11 @@ static int modem_load(struct rproc *rproc, const struct firmware *fw)
 	size_t nv_len;
 	void *mem, *nv;
 	int i, ret;
+
+	/* the power controller works for the modem too, and has to be complete */
+	ret = acpm_attach_plugins(modem->acpm);
+	if (ret)
+		return ret;
 
 	nv_entry = modem_find(fw, "NV");
 	if (!nv_entry)
@@ -1190,6 +1197,9 @@ static int modem_probe(struct platform_device *pdev)
 	modem->pmu = syscon_regmap_lookup_by_compatible("samsung,exynos9610-pmu");
 	if (IS_ERR(modem->pmu))
 		return dev_err_probe(dev, PTR_ERR(modem->pmu), "no PMU\n");
+	modem->acpm = devm_acpm_get_by_phandle(dev);
+	if (IS_ERR(modem->acpm))
+		return dev_err_probe(dev, PTR_ERR(modem->acpm), "no ACPM\n");
 	of_property_read_u32(dev->of_node, "samsung,board-revision", &modem->board_rev);
 	modem->sims = 1;
 	of_property_read_u32(dev->of_node, "samsung,sim-slots", &modem->sims);
