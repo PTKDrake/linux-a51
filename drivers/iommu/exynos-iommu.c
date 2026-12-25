@@ -1534,4 +1534,9 @@ err_zero_lv2:
 	kmem_cache_destroy(lv2table_kmem_cache);
 	return ret;
 }
-core_initcall(exynos_iommu_init);
+/*
+ * Not before iommu_subsys_init(): until that has run nobody watches for new
+ * devices, and one that appears after its SysMMU has registered stays without
+ * it until its driver binds, which the IOMMU core warns about.
+ */
+subsys_initcall(exynos_iommu_init);
