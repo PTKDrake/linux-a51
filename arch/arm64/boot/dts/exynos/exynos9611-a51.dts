@@ -509,6 +509,12 @@
  */
 &i2c_0 {
 	status = "okay";
+
+	/* The Type-C and power delivery part of the SM5713 */
+	typec@33 {
+		compatible = "samsung,sm5713-typec";
+		reg = <0x33>;
+	};
 };
 
 /*
@@ -744,8 +750,7 @@
 
 /*
  * SM5713 fuel gauge (I2C address 0x71).  The chip also provides the charger
- * (0x49) and MUIC (0x25) on i2c_1 and a USB-PD controller on i2c_0; only the
- * fuel gauge has a mainline driver so far.
+ * (0x49) and MUIC (0x25) on i2c_1 and a USB-PD controller (0x33) on i2c_0.
  */
 &i2c_1 {
 	fuel_gauge: fuel-gauge@71 {
