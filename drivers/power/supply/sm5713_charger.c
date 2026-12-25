@@ -194,6 +194,9 @@ struct sm5713_ntc_point {
  * @limit_active: charging is currently inhibited by @end_threshold
  * @vbus:	cached VBUS presence
  * @charging:	cached charging state
+ * @told_vbus:	@vbus as user space was last told
+ * @told_charging: @charging as user space was last told
+ * @told_typec:	whether user space was last told of a Type-C source
  * @health:	cached health
  * @wdt_expired: cached watchdog expiry flag
  * @wdt_recovery_logged: the current expiry was already reported
@@ -225,6 +228,9 @@ struct sm5713_charger {
 	bool limit_active;
 	bool vbus;
 	bool charging;
+	bool told_vbus;
+	bool told_charging;
+	bool told_typec;
 	int health;
 	bool wdt_expired;
 	bool wdt_recovery_logged;
@@ -759,6 +765,36 @@ static unsigned int sm5713_chg_typec_limit(struct sm5713_charger *chg)
  * leaves a real charger unused.  A Type-C source may offer more than its data
  * lines tell, a PC port included.
  */
+/*
+ * Tell user space about the cable and the charging.  Nothing interrupts us
+ * here, and nobody asks again without being told: UPower would believe in mains
+ * power for ever after the cable is gone, and the phone would never go to sleep.
+ */
+static void sm5713_chg_notify(struct sm5713_charger *chg)
+{
+	union power_supply_propval val;
+	bool tell = false, tell_typec = false;
+
+	mutex_lock(&chg->lock);
+	if (!sm5713_chg_refresh(chg)) {
+		tell = chg->vbus != chg->told_vbus ||
+		       chg->charging != chg->told_charging;
+		chg->told_vbus = chg->vbus;
+		chg->told_charging = chg->charging;
+	}
+	if (chg->typec &&
+	    !power_supply_get_property(chg->typec, POWER_SUPPLY_PROP_ONLINE, &val)) {
+		tell_typec = val.intval != chg->told_typec;
+		chg->told_typec = val.intval;
+	}
+	mutex_unlock(&chg->lock);
+
+	if (tell)
+		power_supply_changed(chg->psy);
+	if (tell_typec)
+		power_supply_changed(chg->typec);
+}
+
 static void sm5713_chg_cable_work(struct work_struct *work)
 {
 	struct sm5713_charger *chg =
@@ -802,6 +838,7 @@ static void sm5713_chg_cable_work(struct work_struct *work)
 	if (chg->suspended)
 		return;
 
+	sm5713_chg_notify(chg);
 	schedule_delayed_work(&chg->cable_work, SM5713_CHG_CABLE_PERIOD);
 }
 

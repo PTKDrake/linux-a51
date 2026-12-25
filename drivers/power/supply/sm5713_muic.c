@@ -115,6 +115,7 @@ static void sm5713_muic_poll(struct work_struct *work)
 {
 	struct sm5713_muic *muic =
 		container_of(to_delayed_work(work), struct sm5713_muic, work);
+	bool tell = false;
 	u32 dt1, dt2;
 
 	mutex_lock(&muic->lock);
@@ -137,6 +138,7 @@ static void sm5713_muic_poll(struct work_struct *work)
 				 "type %d -> %d, otg %d -> %d (DEVICETYPE1 %#04x DEVICETYPE2 %#04x ADC %#04x CNTL %#04x)\n",
 				 muic->usb_type, usb_type, muic->otg, otg,
 				 dt1, dt2, adc, cntl);
+			tell = usb_type != muic->usb_type;
 		}
 
 		muic->devtype1 = dt1;
@@ -149,6 +151,9 @@ static void sm5713_muic_poll(struct work_struct *work)
 	}
 
 	mutex_unlock(&muic->lock);
+
+	if (tell)
+		power_supply_changed(muic->psy);
 
 	/* Resume restarts this; the I2C bus is gone while suspended. */
 	if (muic->suspended)
