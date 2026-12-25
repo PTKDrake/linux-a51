@@ -85,10 +85,9 @@
 	};
 
 	/*
-	 * USB2 peripheral-only bring-up. The PHY and controller rails are
-	 * fixed always-on placeholders for this test; no GPIO or VBUS source
-	 * is controlled here. dr_mode is fixed to peripheral and SuperSpeed
-	 * is not enabled.
+	 * USB 2.0, as the port is wired. The PHY and controller rails are
+	 * fixed always-on placeholders; the 5 V for an accessory comes from
+	 * the charger and the Type-C part decides about the role.
 	 */
 	usb_vbus: regulator-usb-vbus {
 		compatible = "regulator-fixed";
@@ -161,7 +160,9 @@
 			interrupts = <GIC_SPI 186 IRQ_TYPE_LEVEL_HIGH>;
 			phys = <&usb_phy 0>;
 			phy-names = "usb2-phy";
-			dr_mode = "peripheral";
+			dr_mode = "otg";
+			usb-role-switch;
+			role-switch-default-mode = "peripheral";
 			maximum-speed = "high-speed";
 			snps,dis-u2-freeclk-exists-quirk;
 			snps,dis_enblslpm_quirk;
@@ -514,6 +515,9 @@
 	typec@33 {
 		compatible = "samsung,sm5713-typec";
 		reg = <0x33>;
+		mux-controls = <&muic>;
+		usb-role-switch = <&usb_dwc3>;
+		vbus-supply = <&otg_vbus>;
 	};
 };
 
@@ -784,11 +788,18 @@
 			<2309 200>, <2502 150>, <2636 120>, <2725 100>,
 			<2818 80>, <2923 50>, <3112 0>, <3257 (-50)>,
 			<3400 (-100)>, <3515 (-150)>, <3612 (-200)>;
+
+		otg_vbus: usb-otg-vbus {
+			regulator-name = "otg-vbus";
+			regulator-min-microvolt = <5100000>;
+			regulator-max-microvolt = <5100000>;
+		};
 	};
 
 	muic: muic@25 {
 		compatible = "samsung,sm5713-muic";
 		reg = <0x25>;
+		#mux-control-cells = <0>;
 	};
 };
 
