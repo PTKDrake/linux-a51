@@ -417,6 +417,7 @@ static void sm5713_muic_remove(struct i2c_client *client)
 {
 	struct sm5713_muic *muic = i2c_get_clientdata(client);
 
+	debugfs_lookup_and_remove("otg", NULL);
 	cancel_delayed_work_sync(&muic->work);
 }
 

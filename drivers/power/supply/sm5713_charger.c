@@ -1317,6 +1317,7 @@ static void sm5713_chg_remove(struct i2c_client *client)
 {
 	struct sm5713_charger *chg = i2c_get_clientdata(client);
 
+	debugfs_lookup_and_remove("otg_boost", NULL);
 	cancel_delayed_work_sync(&chg->cable_work);
 	cancel_delayed_work_sync(&chg->wdt_work);
 	cancel_delayed_work_sync(&chg->limit_work);
