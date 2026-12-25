@@ -162,6 +162,9 @@
 #define ABOX_VSS_PHYS			0xf7900000
 #define ABOX_VSS_SIZE			(SZ_4M + SZ_2M + SZ_1M)
 
+/* Mailbox between the Bluetooth part of the radio and the DSP */
+#define ABOX_BT_MAILBOX			0x119d0000
+
 /* CMU_TOP */
 #define TOP_GATE_DISPAUD_CPU		0x203c
 #define TOP_GATE_DISPAUD_AUD		0x2038
@@ -1303,12 +1306,26 @@ static int abox_iommu_setup(struct exynos9610_abox *abox)
 		goto err_sfr;
 	}
 
+	/*
+	 * The firmware reads the mailbox by its physical address whenever the
+	 * radio rings it, call or not.  Without the page that is a SysMMU fault,
+	 * which stops the kernel.
+	 */
+	ret = iommu_map(domain, ABOX_BT_MAILBOX, ABOX_BT_MAILBOX, PAGE_SIZE,
+			IOMMU_READ | IOMMU_WRITE, GFP_KERNEL);
+	if (ret) {
+		dev_err(abox->dev, "cannot map the Bluetooth mailbox: %d\n", ret);
+		goto err_vss;
+	}
+
 	dev_info(abox->dev,
 		 "IOMMU: firmware %#x -> %#x, private %#x (%zu pages)\n",
 		 ABOX_IOVA_DRAM, ABOX_FW_PHYS, ABOX_IOVA_PRIVATE,
 		 abox->priv_nr_pages);
 	return 0;
 
+err_vss:
+	iommu_unmap(domain, ABOX_IOVA_VSS, ABOX_VSS_SIZE);
 err_sfr:
 	iommu_unmap(domain, ABOX_IOVA_SFR, PAGE_SIZE);
 err_private:
@@ -1334,6 +1351,7 @@ static void abox_iommu_teardown(struct exynos9610_abox *abox)
 	if (abox->bt_size && abox->bt_iova == ABOX_IOVA_BLUETOOTH)
 		iommu_unmap(abox->iommu_domain, ABOX_IOVA_BLUETOOTH,
 			    PAGE_ALIGN(abox->bt_size));
+	iommu_unmap(abox->iommu_domain, ABOX_BT_MAILBOX, PAGE_SIZE);
 	iommu_unmap(abox->iommu_domain, ABOX_IOVA_VSS, ABOX_VSS_SIZE);
 	iommu_unmap(abox->iommu_domain, ABOX_IOVA_SFR, PAGE_SIZE);
 	for (i = 0; i < abox->priv_nr_pages; i++) {
