@@ -292,6 +292,15 @@ config MUIC_SM5713
 	  reports the detected cable type (SDP, DCP, CDP or an OTG accessory)
 	  so that charging current can follow the attached source.
 
+config TYPEC_CURRENT_SM5713
+	tristate "Silicon Mitus SM5713 Type-C current detection"
+	depends on I2C
+	help
+	  Say Y to read what current the source on the USB Type-C port offers
+	  from the Silicon Mitus SM5713, so that the charger can draw more
+	  than the USB default from a 1.5 A or 3 A port.  Power delivery is
+	  not handled.
+
 config CHARGER_SM5713
 	tristate "Silicon Mitus SM5713 charger"
 	depends on I2C

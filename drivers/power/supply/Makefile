@@ -50,6 +50,7 @@ obj-$(CONFIG_BATTERY_SBS)	+= sbs-battery.o
 obj-$(CONFIG_BATTERY_SM5713)		+= sm5713_fuelgauge.o
 obj-$(CONFIG_CHARGER_SM5713)		+= sm5713_charger.o
 obj-$(CONFIG_MUIC_SM5713)		+= sm5713_muic.o
+obj-$(CONFIG_TYPEC_CURRENT_SM5713)	+= sm5713_typec.o
 obj-$(CONFIG_CHARGER_SBS)	+= sbs-charger.o
 obj-$(CONFIG_MANAGER_SBS)	+= sbs-manager.o
 obj-$(CONFIG_BATTERY_BQ27XXX)	+= bq27xxx_battery.o

@@ -124,6 +124,8 @@
 #define SM5713_CHG_LIMIT_SDP		500
 #define SM5713_CHG_LIMIT_CDP		1500
 #define SM5713_CHG_LIMIT_DCP		1800
+/* The most to draw from a Type-C source that offers 3 A */
+#define SM5713_CHG_LIMIT_TYPEC		2400U
 
 /*
  * The watchdog is 90 s, so 30 s leaves room for scheduling delays while still
@@ -184,6 +186,7 @@ struct sm5713_ntc_point {
  * @cable_work:	periodic cable type poll
  * @limit_work:	periodic charge-limit enforcement
  * @muic:	MUIC power supply, used to detect the cable type
+ * @typec:	Type-C power supply, tells the current the source offers
  * @input_limit_ma: input current limit currently requested
  * @input_limit_user: the user set the input limit, so the cable poll must
  *		not overwrite it from the MUIC cable type
@@ -215,6 +218,7 @@ struct sm5713_charger {
 	struct delayed_work cable_work;
 	struct delayed_work limit_work;
 	struct power_supply *muic;
+	struct power_supply *typec;
 	unsigned int input_limit_ma;
 	bool input_limit_user;
 	unsigned int end_threshold;
@@ -725,13 +729,35 @@ static int sm5713_chg_apply_input_limit(struct sm5713_charger *chg,
 }
 
 /**
+ * sm5713_chg_typec_limit() - the current a Type-C source offers
+ * @chg: charger state
+ *
+ * Return: the offer in mA, 0 when there is none above the USB default.
+ */
+static unsigned int sm5713_chg_typec_limit(struct sm5713_charger *chg)
+{
+	union power_supply_propval val;
+
+	if (!chg->typec)
+		chg->typec = power_supply_get_by_name("sm5713-typec");
+
+	if (!chg->typec ||
+	    power_supply_get_property(chg->typec,
+				      POWER_SUPPLY_PROP_CURRENT_MAX, &val))
+		return 0;
+
+	return min(val.intval / 1000U, SM5713_CHG_LIMIT_TYPEC);
+}
+
+/**
  * sm5713_chg_cable_work() - follow the cable type detected by the MUIC
  * @work: work item
  *
  * A standard downstream port (a PC) may only supply 500 mA, a charging
  * downstream port 1.5 A and a dedicated charger 1.8 A.  Programming one
  * conservative limit for every source either draws too much from a PC or
- * leaves a real charger unused.
+ * leaves a real charger unused.  A Type-C source may offer more than its data
+ * lines tell, a PC port included.
  */
 static void sm5713_chg_cable_work(struct work_struct *work)
 {
@@ -762,6 +788,9 @@ static void sm5713_chg_cable_work(struct work_struct *work)
 				limit = SM5713_CHG_LIMIT_SDP;
 				break;
 			}
+
+			if (val.intval != POWER_SUPPLY_USB_TYPE_UNKNOWN)
+				limit = max(limit, sm5713_chg_typec_limit(chg));
 		}
 
 		if (!chg->input_limit_user)
@@ -1212,6 +1241,8 @@ static void sm5713_chg_remove(struct i2c_client *client)
 
 	if (chg->muic)
 		power_supply_put(chg->muic);
+	if (chg->typec)
+		power_supply_put(chg->typec);
 }
 
 static const struct of_device_id sm5713_chg_of_match[] = {
