@@ -21,6 +21,7 @@
 	model = "Samsung A51 EUR OPEN REV01 based on Exynos9611";
 	compatible = "samsung,a51", "samsung,exynos9611", "samsung,exynos9610",
 		     "samsung,armv8";
+	chassis-type = "handset";
 
 	mshc: mmc@13550000 {
 		compatible = "samsung,exynos9611-dw-mshc";
