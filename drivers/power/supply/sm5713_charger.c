@@ -19,8 +19,9 @@
  * Re-arming the watchdog is what keeps the pack charging, so it is only done
  * while the battery's own thermistor reads a temperature inside the window
  * Samsung uses.  Without a valid reading there is no charging.  The float
- * voltage and charge current the boot chain programmed are ceilings here: they
- * are lowered in the warm and cool ranges and never raised above them.
+ * voltage the boot chain programmed is a ceiling here: it is lowered in the warm
+ * range and never raised.  The charge current it leaves says nothing about the
+ * battery: it was 500 mA after a start with an empty one.
  */
 
 #include <linux/bitops.h>
@@ -92,8 +93,8 @@
 #define SM5713_CHG_CHGCNTL4_VMASK	GENMASK(5, 0)
 #define SM5713_CHG_CC_MIN_MA		100
 #define SM5713_CHG_CC_STEP_MA		50
-/* Conservative ceiling: the part allows 3500 mA, but the A51 does not. */
-#define SM5713_CHG_CC_MAX_MA		2000
+/* The part allows 3500 mA, the stock device tree (max_charging_current) 2400 */
+#define SM5713_CHG_CC_MAX_MA		2400
 
 /* Float voltage codes from 4.05 V up, in 10 mV steps */
 #define SM5713_CHG_FLOAT_CODE(mv)	(((mv) - 4050) / 10 + 6)
@@ -118,6 +119,15 @@
 #define SM5713_CHG_CC_WARM_MA		1400
 #define SM5713_CHG_CC_COOL_MA		900
 #define SM5713_CHG_CC_COLD_MA		350
+
+/*
+ * The part itself gets hot at 9 V.  Its own thermistor on the board and the
+ * limits are the chg_* values of the battery node.
+ */
+#define SM5713_CHG_T_CHIP_HOT		500
+#define SM5713_CHG_T_CHIP_HOT_CLEAR	480
+#define SM5713_CHG_CC_CHIP_HOT_MA	1700
+#define SM5713_CHG_LIMIT_CHIP_HOT	1000U
 
 /* Conversions per temperature reading; the extremes are dropped */
 #define SM5713_CHG_NTC_SAMPLES		5
@@ -178,6 +188,18 @@ struct sm5713_ntc_point {
 };
 
 /**
+ * struct sm5713_ntc - a thermistor on the ADC
+ * @chan:	ADC channel
+ * @curve:	ascending ADC value, falling temperature
+ * @points:	number of entries in @curve
+ */
+struct sm5713_ntc {
+	struct iio_channel *chan;
+	struct sm5713_ntc_point *curve;
+	int points;
+};
+
+/**
  * struct sm5713_charger - charger state
  * @dev:	device pointer
  * @regmap:	register map for the charger I2C address
@@ -205,12 +227,14 @@ struct sm5713_ntc_point {
  * @otg:	the part boosts VBUS for an accessory, nothing to charge from
  * @torch:	flash LED, at torch currents only
  * @torch_on:	the torch is lit
- * @ntc_chan:	ADC channel of the battery thermistor
- * @ntc:	thermistor curve, ascending ADC value, falling temperature
- * @ntc_points:	number of entries in @ntc
+ * @nb:		hears of changes on the Type-C port
+ * @bat_ntc:	battery thermistor
+ * @chip_ntc:	thermistor next to the charger, without a channel on boards that
+ *		have none
+ * @chip_hot:	the charger is hot, take less
  * @zone:	temperature range the battery is in
  * @temp:	last valid battery temperature, 0.1 degC
- * @cc_max_ma:	charge current ceiling: boot chain value or the user's lower one
+ * @cc_max_ma:	charge current ceiling, the user can lower it
  * @float_code:	float voltage ceiling, CHGCNTL4 encoding
  */
 struct sm5713_charger {
@@ -239,9 +263,10 @@ struct sm5713_charger {
 	bool otg;
 	struct led_classdev torch;
 	bool torch_on;
-	struct iio_channel *ntc_chan;
-	struct sm5713_ntc_point *ntc;
-	int ntc_points;
+	struct notifier_block nb;
+	struct sm5713_ntc bat_ntc;
+	struct sm5713_ntc chip_ntc;
+	bool chip_hot;
 	enum sm5713_chg_zone zone;
 	int temp;
 	unsigned int cc_max_ma;
@@ -343,20 +368,20 @@ static void __sm5713_chg_update_limit(struct sm5713_charger *chg)
 }
 
 /**
- * sm5713_chg_read_temp() - battery temperature from its thermistor
- * @chg:	charger state
+ * sm5713_chg_read_temp() - temperature from a thermistor
+ * @ntc:	the thermistor
  * @temp:	returned temperature in 0.1 degC
  *
  * An open or shorted thermistor reads outside the curve and is an error, not
  * a temperature.
  */
-static int sm5713_chg_read_temp(struct sm5713_charger *chg, int *temp)
+static int sm5713_chg_read_temp(const struct sm5713_ntc *ntc, int *temp)
 {
-	const struct sm5713_ntc_point *p = chg->ntc;
+	const struct sm5713_ntc_point *p = ntc->curve;
 	int i, ret, raw, min = INT_MAX, max = 0, sum = 0;
 
 	for (i = 0; i < SM5713_CHG_NTC_SAMPLES; i++) {
-		ret = iio_read_channel_raw(chg->ntc_chan, &raw);
+		ret = iio_read_channel_raw(ntc->chan, &raw);
 		if (ret < 0)
 			return ret;
 		min = min(min, raw);
@@ -365,10 +390,10 @@ static int sm5713_chg_read_temp(struct sm5713_charger *chg, int *temp)
 	}
 	raw = (sum - min - max) / (SM5713_CHG_NTC_SAMPLES - 2);
 
-	if (raw < p[0].adc || raw > p[chg->ntc_points - 1].adc)
+	if (raw < p[0].adc || raw > p[ntc->points - 1].adc)
 		return -ERANGE;
 
-	for (i = 1; i < chg->ntc_points - 1; i++)
+	for (i = 1; i < ntc->points - 1; i++)
 		if (raw <= p[i].adc)
 			break;
 
@@ -404,12 +429,32 @@ static enum sm5713_chg_zone sm5713_chg_temp_zone(enum sm5713_chg_zone old,
 	return SM5713_ZONE_NORMAL;
 }
 
+static void __sm5713_chg_update_chip(struct sm5713_charger *chg)
+{
+	bool was_hot = chg->chip_hot;
+	int temp;
+
+	if (!chg->chip_ntc.chan)
+		return;
+
+	/* Without a reading, be careful */
+	if (sm5713_chg_read_temp(&chg->chip_ntc, &temp))
+		chg->chip_hot = true;
+	else
+		chg->chip_hot = temp >= SM5713_CHG_T_CHIP_HOT ||
+				(was_hot && temp > SM5713_CHG_T_CHIP_HOT_CLEAR);
+
+	if (chg->chip_hot != was_hot)
+		dev_info(chg->dev, "charger %s\n",
+			 chg->chip_hot ? "hot, taking less" : "cool again");
+}
+
 static void __sm5713_chg_update_zone(struct sm5713_charger *chg)
 {
 	enum sm5713_chg_zone old = chg->zone;
 	int temp, ret;
 
-	ret = sm5713_chg_read_temp(chg, &temp);
+	ret = sm5713_chg_read_temp(&chg->bat_ntc, &temp);
 	if (ret) {
 		chg->zone = SM5713_ZONE_UNKNOWN;
 		if (old != SM5713_ZONE_UNKNOWN)
@@ -461,6 +506,9 @@ static int __sm5713_chg_program_limits(struct sm5713_charger *chg)
 		return -EINVAL;
 	}
 
+	if (chg->chip_hot)
+		cc = min(cc, SM5713_CHG_CC_CHIP_HOT_MA);
+
 	/* A part in factory mode ignores its limits */
 	ret = sm5713_chg_read(chg, SM5713_CHG_FACTORY1, &factory);
 	if (ret)
@@ -494,6 +542,7 @@ static bool __sm5713_chg_apply(struct sm5713_charger *chg)
 
 	__sm5713_chg_update_limit(chg);
 	__sm5713_chg_update_zone(chg);
+	__sm5713_chg_update_chip(chg);
 
 	allow = !chg->limit_active && !__sm5713_chg_program_limits(chg);
 	if (sm5713_chg_update_bits(chg, SM5713_CHG_CNTL1,
@@ -757,6 +806,34 @@ static unsigned int sm5713_chg_typec_limit(struct sm5713_charger *chg)
 	return min(val.intval / 1000U, SM5713_CHG_LIMIT_TYPEC);
 }
 
+/* With a power delivery contract its current counts, not the resistor's */
+static bool sm5713_chg_has_contract(struct sm5713_charger *chg)
+{
+	union power_supply_propval val;
+
+	return chg->typec &&
+	       !power_supply_get_property(chg->typec,
+					  POWER_SUPPLY_PROP_USB_TYPE, &val) &&
+	       val.intval == POWER_SUPPLY_USB_TYPE_PD;
+}
+
+/*
+ * The Type-C driver says that the voltage is about to change: take less at once,
+ * not at the next poll.
+ */
+static int sm5713_chg_psy_event(struct notifier_block *nb, unsigned long event,
+				void *data)
+{
+	struct sm5713_charger *chg = container_of(nb, struct sm5713_charger, nb);
+	struct power_supply *psy = data;
+
+	if (event == PSY_EVENT_PROP_CHANGED && !chg->suspended &&
+	    !strcmp(psy->desc->name, "sm5713-typec"))
+		mod_delayed_work(system_highpri_wq, &chg->cable_work, 0);
+
+	return NOTIFY_OK;
+}
+
 /*
  * Tell user space about the cable and the charging.  Nothing interrupts us
  * here, and nobody asks again without being told: UPower would believe in mains
@@ -830,6 +907,11 @@ static void sm5713_chg_cable_work(struct work_struct *work)
 			if (val.intval != POWER_SUPPLY_USB_TYPE_UNKNOWN)
 				limit = max(limit, sm5713_chg_typec_limit(chg));
 		}
+
+		if (sm5713_chg_has_contract(chg))
+			limit = sm5713_chg_typec_limit(chg);
+		if (chg->chip_hot)
+			limit = min(limit, SM5713_CHG_LIMIT_CHIP_HOT);
 
 		if (!chg->input_limit_user)
 			sm5713_chg_apply_input_limit(chg, limit);
@@ -1147,49 +1229,48 @@ static const struct regmap_config sm5713_chg_regmap_config = {
 	.max_register	= SM5713_CHG_DEVICEID,
 };
 
-static int sm5713_chg_parse_ntc(struct sm5713_charger *chg)
+static int sm5713_chg_parse_ntc(struct sm5713_charger *chg,
+				struct sm5713_ntc *ntc, const char *channel,
+				const char *prop)
 {
-	const char *prop = "siliconmitus,battery-ntc-table";
 	int i, n;
 
-	chg->ntc_chan = devm_iio_channel_get(chg->dev, "battery-temp");
-	if (IS_ERR(chg->ntc_chan))
-		return dev_err_probe(chg->dev, PTR_ERR(chg->ntc_chan),
-				     "no battery thermistor channel\n");
+	ntc->chan = devm_iio_channel_get(chg->dev, channel);
+	if (IS_ERR(ntc->chan))
+		return dev_err_probe(chg->dev, PTR_ERR(ntc->chan),
+				     "no %s channel\n", channel);
 
 	n = device_property_count_u32(chg->dev, prop);
 	if (n < 4 || n % 2)
 		return dev_err_probe(chg->dev, -EINVAL, "bad %s\n", prop);
 
-	chg->ntc = devm_kcalloc(chg->dev, n / 2, sizeof(*chg->ntc), GFP_KERNEL);
-	if (!chg->ntc)
+	ntc->curve = devm_kcalloc(chg->dev, n / 2, sizeof(*ntc->curve),
+				  GFP_KERNEL);
+	if (!ntc->curve)
 		return -ENOMEM;
-	chg->ntc_points = n / 2;
+	ntc->points = n / 2;
 
 	/* <adc temp> pairs, the layout of struct sm5713_ntc_point */
-	n = device_property_read_u32_array(chg->dev, prop, (u32 *)chg->ntc, n);
+	n = device_property_read_u32_array(chg->dev, prop, (u32 *)ntc->curve, n);
 	if (n)
 		return n;
 
-	for (i = 1; i < chg->ntc_points; i++)
-		if (chg->ntc[i].adc <= chg->ntc[i - 1].adc ||
-		    chg->ntc[i].temp >= chg->ntc[i - 1].temp)
+	for (i = 1; i < ntc->points; i++)
+		if (ntc->curve[i].adc <= ntc->curve[i - 1].adc ||
+		    ntc->curve[i].temp >= ntc->curve[i - 1].temp)
 			return dev_err_probe(chg->dev, -EINVAL,
 					     "%s is not monotonic\n", prop);
 
 	return 0;
 }
 
-/* What the boot chain programmed is the most this driver will ever use. */
+/* The voltage that the boot chain programmed is the most ever used. */
 static int sm5713_chg_read_ceilings(struct sm5713_charger *chg)
 {
-	int mA, ret;
+	int ret;
 	u32 val;
 
-	ret = sm5713_chg_get_cc_current(chg, &mA);
-	if (ret)
-		return ret;
-	chg->cc_max_ma = min(mA, SM5713_CHG_CC_MAX_MA);
+	chg->cc_max_ma = SM5713_CHG_CC_MAX_MA;
 
 	ret = sm5713_chg_read(chg, SM5713_CHG_CHGCNTL4, &val);
 	if (ret)
@@ -1230,9 +1311,16 @@ static int sm5713_chg_probe(struct i2c_client *client)
 				     "Failed to read device ID\n");
 
 	/* Without these the driver stays away and the charger watchdog lapses */
-	ret = sm5713_chg_parse_ntc(chg);
+	ret = sm5713_chg_parse_ntc(chg, &chg->bat_ntc, "battery-temp",
+				   "siliconmitus,battery-ntc-table");
 	if (ret)
 		return ret;
+	if (device_property_present(chg->dev, "siliconmitus,charger-ntc-table")) {
+		ret = sm5713_chg_parse_ntc(chg, &chg->chip_ntc, "charger-temp",
+					   "siliconmitus,charger-ntc-table");
+		if (ret)
+			return ret;
+	}
 	ret = sm5713_chg_read_ceilings(chg);
 	if (ret)
 		return dev_err_probe(&client->dev, ret,
@@ -1271,6 +1359,11 @@ static int sm5713_chg_probe(struct i2c_client *client)
 
 	debugfs_create_file("otg_boost", 0644, NULL, chg,
 			    &sm5713_chg_otg_fops);
+
+	chg->nb.notifier_call = sm5713_chg_psy_event;
+	ret = power_supply_reg_notifier(&chg->nb);
+	if (ret)
+		return ret;
 
 	sm5713_chg_kick_watchdog(chg);
 	sm5713_chg_cable_work(&chg->cable_work.work);
@@ -1317,6 +1410,7 @@ static void sm5713_chg_remove(struct i2c_client *client)
 {
 	struct sm5713_charger *chg = i2c_get_clientdata(client);
 
+	power_supply_unreg_notifier(&chg->nb);
 	debugfs_lookup_and_remove("otg_boost", NULL);
 	cancel_delayed_work_sync(&chg->cable_work);
 	cancel_delayed_work_sync(&chg->wdt_work);

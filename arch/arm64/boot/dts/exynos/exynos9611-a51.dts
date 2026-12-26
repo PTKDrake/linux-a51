@@ -516,6 +516,10 @@
 	typec@33 {
 		compatible = "samsung,sm5713-typec";
 		reg = <0x33>;
+		interrupt-parent = <&gpa2>;
+		interrupts = <3 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&usbpd_irq>;
 		mux-controls = <&muic>;
 		usb-role-switch = <&usb_dwc3>;
 		vbus-supply = <&otg_vbus>;
@@ -554,6 +558,13 @@
 };
 
 &pinctrl_alive {
+	usbpd_irq: usbpd-irq-pins {
+		samsung,pins = "gpa2-3";
+		samsung,pin-function = <0xf>;
+		samsung,pin-pud = <0>;
+		samsung,pin-drv = <0>;
+	};
+
 	attn_irq: attn-irq-pins {
 		samsung,pins = "gpa0-0";
 		samsung,pin-function = <0xf>;
@@ -773,8 +784,8 @@
 	charger: charger@49 {
 		compatible = "samsung,sm5713-charger";
 		reg = <0x49>;
-		io-channels = <&adc 1>;
-		io-channel-names = "battery-temp";
+		io-channels = <&adc 1>, <&adc 3>;
+		io-channel-names = "battery-temp", "charger-temp";
 		/*
 		 * ADC reading and temperature in 0.1 degC of the pack's
 		 * thermistor: battery,temp_table_adc and _data of the stock DT.
@@ -789,6 +800,16 @@
 			<2309 200>, <2502 150>, <2636 120>, <2725 100>,
 			<2818 80>, <2923 50>, <3112 0>, <3257 (-50)>,
 			<3400 (-100)>, <3515 (-150)>, <3612 (-200)>;
+		/* The same for the charger's: battery,chg_temp_table_* */
+		siliconmitus,charger-ntc-table =
+			<290 900>, <339 850>, <391 800>, <461 750>,
+			<542 700>, <631 650>, <685 620>, <735 600>,
+			<810 580>, <853 550>, <998 500>, <1158 450>,
+			<1276 420>, <1338 400>, <1423 380>, <1531 350>,
+			<1736 300>, <1982 250>, <2224 200>, <2420 150>,
+			<2554 120>, <2639 100>, <2728 80>, <2835 50>,
+			<3030 0>, <3187 (-50)>, <3326 (-100)>, <3461 (-150)>,
+			<3562 (-200)>;
 
 		otg_vbus: usb-otg-vbus {
 			regulator-name = "otg-vbus";
