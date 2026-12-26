@@ -208,7 +208,8 @@ struct sm5713_ntc {
  * @wdt_work:	periodic watchdog re-arm
  * @cable_work:	periodic cable type poll
  * @limit_work:	periodic charge-limit enforcement
- * @muic:	MUIC power supply, used to detect the cable type
+ * @muic:	MUIC power supply, used to detect the cable type.  This and @typec
+ *		are only held while in use, or their drivers could not go away
  * @typec:	Type-C power supply, tells the current the source offers
  * @input_limit_ma: input current limit currently requested
  * @input_limit_user: the user set the input limit, so the cable poll must
@@ -795,9 +796,6 @@ static unsigned int sm5713_chg_typec_limit(struct sm5713_charger *chg)
 {
 	union power_supply_propval val;
 
-	if (!chg->typec)
-		chg->typec = power_supply_get_by_name("sm5713-typec");
-
 	if (!chg->typec ||
 	    power_supply_get_property(chg->typec,
 				      POWER_SUPPLY_PROP_CURRENT_MAX, &val))
@@ -841,6 +839,7 @@ static int sm5713_chg_psy_event(struct notifier_block *nb, unsigned long event,
  */
 static void sm5713_chg_notify(struct sm5713_charger *chg)
 {
+	struct power_supply *typec = power_supply_get_by_name("sm5713-typec");
 	union power_supply_propval val;
 	bool tell = false, tell_typec = false;
 
@@ -851,8 +850,8 @@ static void sm5713_chg_notify(struct sm5713_charger *chg)
 		chg->told_vbus = chg->vbus;
 		chg->told_charging = chg->charging;
 	}
-	if (chg->typec &&
-	    !power_supply_get_property(chg->typec, POWER_SUPPLY_PROP_ONLINE, &val)) {
+	if (typec &&
+	    !power_supply_get_property(typec, POWER_SUPPLY_PROP_ONLINE, &val)) {
 		tell_typec = val.intval != chg->told_typec;
 		chg->told_typec = val.intval;
 	}
@@ -861,7 +860,9 @@ static void sm5713_chg_notify(struct sm5713_charger *chg)
 	if (tell)
 		power_supply_changed(chg->psy);
 	if (tell_typec)
-		power_supply_changed(chg->typec);
+		power_supply_changed(typec);
+	if (typec)
+		power_supply_put(typec);
 }
 
 /**
@@ -884,8 +885,8 @@ static void sm5713_chg_cable_work(struct work_struct *work)
 
 	mutex_lock(&chg->lock);
 
-	if (!chg->muic)
-		chg->muic = power_supply_get_by_name("sm5713-muic");
+	chg->muic = power_supply_get_by_name("sm5713-muic");
+	chg->typec = power_supply_get_by_name("sm5713-typec");
 
 	if (chg->muic) {
 		if (power_supply_get_property(chg->muic,
@@ -915,6 +916,12 @@ static void sm5713_chg_cable_work(struct work_struct *work)
 
 		if (!chg->input_limit_user)
 			sm5713_chg_apply_input_limit(chg, limit);
+		power_supply_put(chg->muic);
+		chg->muic = NULL;
+	}
+	if (chg->typec) {
+		power_supply_put(chg->typec);
+		chg->typec = NULL;
 	}
 
 	mutex_unlock(&chg->lock);
@@ -1415,11 +1422,6 @@ static void sm5713_chg_remove(struct i2c_client *client)
 	cancel_delayed_work_sync(&chg->cable_work);
 	cancel_delayed_work_sync(&chg->wdt_work);
 	cancel_delayed_work_sync(&chg->limit_work);
-
-	if (chg->muic)
-		power_supply_put(chg->muic);
-	if (chg->typec)
-		power_supply_put(chg->typec);
 }
 
 static const struct of_device_id sm5713_chg_of_match[] = {
